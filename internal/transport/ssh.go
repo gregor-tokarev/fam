@@ -670,7 +670,7 @@ func (s *SSH) MaxConcurrency() int {
 	if s.getWire() != nil {
 		return 64
 	}
-	return 8
+	return 5
 }
 
 // HasNativeSkillOps implements SkillOps.
@@ -939,6 +939,21 @@ func (s *SSH) directAttachArgs(ctx context.Context) ([]string, error) {
 	return s.ensureMasterAndAttachArgs(ctx)
 }
 
+var muxSessionRefusedBackoffs = []time.Duration{
+	25 * time.Millisecond,
+	50 * time.Millisecond,
+	100 * time.Millisecond,
+	200 * time.Millisecond,
+	400 * time.Millisecond,
+}
+
+// isMuxSessionRefused reports whether the local ssh client log (-E) shows sshd transiently
+// refused the multiplexed session before the remote command started.
+func isMuxSessionRefused(diag []byte) bool {
+	return bytes.Contains(diag, []byte("mux_client_request_session:")) &&
+		bytes.Contains(diag, []byte("Session open refused by peer"))
+}
+
 func (s *SSH) runDirect(ctx context.Context, c Cmd) (Result, error) {
 	// Apply Cmd.Timeout before master establishment so it covers the first SSH connection too.
 	if c.Timeout > 0 {
@@ -946,8 +961,8 @@ func (s *SSH) runDirect(ctx context.Context, c Cmd) (Result, error) {
 		ctx, cancel = context.WithTimeout(ctx, c.Timeout)
 		defer cancel()
 	}
-	// Direct commands are always attachment-only: master establishment (if needed) and pinned
-	// attachment argument selection are serialized under bootMu.
+	// Direct commands are always attachment-only: resolve the pinned ControlMaster once so
+	// retries stay on the same master and never hop across a concurrent Reconnect.
 	args, err := s.directAttachArgs(ctx)
 	if err != nil {
 		res := Result{}
@@ -956,6 +971,13 @@ func (s *SSH) runDirect(ctx context.Context, c Cmd) (Result, error) {
 		}
 		s.observe(c, res, err)
 		return res, err
+	}
+	var logPath string
+	if logFile, lerr := os.CreateTemp("", "fam-ssh-*"); lerr == nil {
+		logPath = logFile.Name()
+		_ = logFile.Close()
+		defer os.Remove(logPath)
+		args = append(args, "-E", logPath)
 	}
 	var remote string
 	switch {
@@ -973,40 +995,74 @@ func (s *SSH) runDirect(ctx context.Context, c Cmd) (Result, error) {
 		remote = "sh -c " + Quote(c.Script)
 	}
 	args = append(args, "_", "--", remote)
-	cmd := exec.CommandContext(ctx, "ssh", args...)
-	cmd.Stdin = bytes.NewReader(c.Stdin)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	cmd.WaitDelay = 5 * time.Second
 	start := time.Now()
-	err = cmd.Run()
-	res := Result{Stdout: stdout.Bytes(), Stderr: stderr.Bytes(), Duration: time.Since(start)}
-	if c.Interactive {
-		res.Stdout = bytes.ReplaceAll(res.Stdout, []byte("\r\n"), []byte("\n"))
-	}
-	if err != nil {
-		var ee *exec.ExitError
-		if !errors.As(err, &ee) {
-			err = fmt.Errorf("run ssh: %w", err)
+	for attempt := 0; ; attempt++ {
+		cmd := exec.CommandContext(ctx, "ssh", args...)
+		cmd.Stdin = bytes.NewReader(c.Stdin)
+		var stdout, stderr bytes.Buffer
+		cmd.Stdout = &stdout
+		cmd.Stderr = &stderr
+		cmd.WaitDelay = 5 * time.Second
+		err = cmd.Run()
+		res := Result{Stdout: stdout.Bytes(), Stderr: stderr.Bytes(), Duration: time.Since(start)}
+		if c.Interactive {
+			res.Stdout = bytes.ReplaceAll(res.Stdout, []byte("\r\n"), []byte("\n"))
+		}
+		if err != nil {
+			var ee *exec.ExitError
+			if !errors.As(err, &ee) {
+				err = fmt.Errorf("run ssh: %w", err)
+				s.observe(c, res, err)
+				return res, err
+			}
+			res.Code = ee.ExitCode()
+			if res.Code == -1 && ctx.Err() != nil {
+				err = fmt.Errorf("command on %s stopped after the timeout: %w", s.Machine, ctx.Err())
+				s.observe(c, res, err)
+				return res, err
+			}
+		}
+		// Exit code 255 is a connection error. Classify it before the script result.
+		if res.Code == 255 {
+			var diag []byte
+			if logPath != "" {
+				diag, _ = os.ReadFile(logPath)
+			}
+			if len(res.Stdout) == 0 && len(res.Stderr) == 0 && attempt < len(muxSessionRefusedBackoffs) && ctx.Err() == nil && isMuxSessionRefused(diag) {
+				if os.Truncate(logPath, 0) == nil {
+					timer := time.NewTimer(muxSessionRefusedBackoffs[attempt])
+					select {
+					case <-timer.C:
+						continue
+					case <-ctx.Done():
+						timer.Stop()
+						cerr := ctx.Err()
+						if errors.Is(cerr, context.DeadlineExceeded) {
+							cerr = fmt.Errorf("command on %s stopped after the timeout: %w", s.Machine, cerr)
+						}
+						res = Result{Duration: time.Since(start)}
+						s.observe(c, res, cerr)
+						return res, cerr
+					}
+				}
+			}
+			if len(diag) > 0 {
+				if len(res.Stderr) == 0 {
+					res.Stderr = diag
+				} else {
+					if res.Stderr[len(res.Stderr)-1] != '\n' {
+						res.Stderr = append(res.Stderr, '\n')
+					}
+					res.Stderr = append(res.Stderr, diag...)
+				}
+			}
+			err := &ConnError{Machine: s.Machine, Target: s.Target, Stderr: string(res.Stderr)}
 			s.observe(c, res, err)
 			return res, err
 		}
-		res.Code = ee.ExitCode()
-		if res.Code == -1 && ctx.Err() != nil {
-			err = fmt.Errorf("command on %s stopped after the timeout: %w", s.Machine, ctx.Err())
-			s.observe(c, res, err)
-			return res, err
-		}
+		s.observe(c, res, nil)
+		return res, nil
 	}
-	// Exit code 255 is a connection error. Classify it before the script result.
-	if res.Code == 255 {
-		err := &ConnError{Machine: s.Machine, Target: s.Target, Stderr: string(res.Stderr)}
-		s.observe(c, res, err)
-		return res, err
-	}
-	s.observe(c, res, nil)
-	return res, nil
 }
 
 func (s *SSH) observe(c Cmd, r Result, err error) {
