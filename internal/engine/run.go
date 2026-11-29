@@ -438,11 +438,10 @@ func check(ctx context.Context, env *Env, t Task) (Check, error) {
 	return c, nil
 }
 
-// parallelCommands is the number of checks or verify shells that run at the same time on one
-// machine. Checks change nothing, so their order does not matter. The number stays below the
-// default MaxSessions (10) of sshd, so that all of them share the one SSH connection. When sshd
-// refuses a session, ssh opens its own connection for it, so a lower limit is slower, not an error.
-const parallelCommands = 8
+// parallelCommands is the number of direct SSH checks or verify shells that run at the same time
+// on one machine. Staying well below OpenSSH's default MaxSessions (10) leaves room for the
+// persistent wire session and asynchronous PTY session teardown on sshd.
+const parallelCommands = 5
 
 // checked is the result of one check of checkAll.
 type checked struct {
