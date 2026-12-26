@@ -204,7 +204,7 @@ func wireLaunchSnippet() string {
 // loginEnvSnippet tells the worker where the environment of the login shell is: in /proc, or,
 // without /proc (macOS), the variables that a command of the login shell has.
 const loginEnvSnippet = "export FAM_LOGIN_PID=$PPID\n" +
-	"[ -d /proc/$PPID ] || { FAM_SH_ENV=$(env | base64 | tr -d '\\n'); export FAM_SH_ENV; }\n"
+	"[ -d /proc/$PPID ] || { FAM_SH_ENV=$(env -0 2>/dev/null | base64 | tr -d '\\n'); export FAM_SH_ENV; }\n"
 
 type startedSSH struct {
 	cmd    *exec.Cmd

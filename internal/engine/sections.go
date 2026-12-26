@@ -246,10 +246,14 @@ func gateUpdates(ctx context.Context, mr *machineRun, pre map[Task]checked, earl
 			pt.SkipUpdate = detail
 		}
 	}
-	// Only return cached results for scripts whose both shells passed cleanly.
+	// A failed script of a group runs again after its updates. The other scripts have one result.
+	gates := map[int]bool{}
+	for _, it := range items {
+		gates[it.idx] = it.gate
+	}
 	reusable := map[int][2]shellRun{}
 	for idx, pair := range finishedPairs(mr, cached) {
-		if pair[0].row.Status == "passed" && pair[1].row.Status == "passed" {
+		if !gates[idx] || pair[0].row.Status == "passed" && pair[1].row.Status == "passed" {
 			reusable[idx] = pair
 		}
 	}

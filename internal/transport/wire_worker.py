@@ -603,7 +603,7 @@ def run_login_tty(command, term, timeout_ms=0, rid=None, cancel_evt=None):
 # Variables that sshd sets for a session. The shell sets the rest.
 SSHD_NAMES = (b"USER", b"LOGNAME", b"HOME", b"SHELL", b"MAIL", b"TMPDIR", b"SSH_CLIENT", b"SSH_CONNECTION", b"SSH_ORIGINAL_COMMAND")
 # Variables that are different in each shell or command.
-VOLATILE = re.compile(rb"(_|SHLVL|PWD|OLDPWD|SSH_ORIGINAL_COMMAND|FAM_[A-Z_]*)=")
+VOLATILE = re.compile(rb"(_|SHLVL|PWD|OLDPWD|SSH_ORIGINAL_COMMAND|FAM_LOGIN_PID)=")
 
 
 def rebuild_login_env():
@@ -611,34 +611,28 @@ def rebuild_login_env():
     # login shell with it, and compare that shell with the real one, which gave us SH_ENV_B64.
     # Without an exact match there is no LOGIN_ENV, and the client uses SSH sessions.
     global LOGIN_ENV, LOGIN_SHELL
-    real = [l for l in base64.b64decode(SH_ENV_B64).split(b"\n") if l]
-    values = {}
-    for l in real:
-        k, eq, v = l.partition(b"=")
-        if eq:
-            values.setdefault(k, v)
+    raw = base64.b64decode(SH_ENV_B64)
+    values = _parse_environ(raw)
     env = {k: values[k] for k in SSHD_NAMES if k in values}
     env[b"PATH"] = b"/usr/bin:/bin:/usr/sbin:/sbin"
     if not env.get(b"HOME") or not _login_shell_of(env):
         return
-    want = sorted(l for l in real if not VOLATILE.match(l))
+    want = sorted(r for r in raw.split(b"\0") if r and not VOLATILE.match(r))
     mark = b"\0FAM-ENV\0"
     LOGIN_SHELL = _login_shell_of(env)
     for _ in range(2):
         LOGIN_ENV = env
-        code, out, _, _, _ = run_login("sh -c 'printf \"\\0FAM-ENV\\0\"; env'", timeout_ms=20000)
+        code, out, _, _, _ = run_login("sh -c 'printf \"\\0FAM-ENV\\0\"; exec env -0'", timeout_ms=20000)
         if code != 0 or mark not in out:
             break
-        got = sorted(l for l in out[out.rindex(mark) + len(mark):].split(b"\n") if l and not VOLATILE.match(l))
+        raw = out[out.rindex(mark) + len(mark):]
+        got = sorted(r for r in raw.split(b"\0") if r and not VOLATILE.match(r))
         if got == want:
             return
         # A variable that no startup file sets came with the session (AcceptEnv, a forced command).
-        names = {l.partition(b"=")[0] for l in got}
+        names = _parse_environ(raw)
         env = dict(env)
-        for l in want:
-            k, eq, v = l.partition(b"=")
-            if eq and k not in names:
-                env[k] = v
+        env.update({k: v for k, v in values.items() if k not in names and not VOLATILE.match(k + b"=")})
     LOGIN_ENV = None
 
 

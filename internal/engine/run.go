@@ -417,7 +417,7 @@ func runMachine(ctx context.Context, opts Options, mr *machineRun, cockpitFacts 
 		for _, s := range mr.sects {
 			recordSkippedSection(mr.res, s)
 		}
-		verifyMachineWithCache(ctx, mr, finishedPairs(mr, wait()))
+		verifyMachineWithCache(ctx, mr, wait())
 	}
 }
 
@@ -697,11 +697,11 @@ func applyMachine(ctx context.Context, mr *machineRun) {
 		satisfied = satisfied && results[i].err == nil && results[i].c.Status == Satisfied
 	}
 	var early func() map[int][2]shellRun
-	stopEarly := func() {}
 	if len(waiting) > 0 && connErr == nil {
 		if satisfied && !mr.update {
-			early, stopEarly = startVerify(ctx, mr, nil)
-			defer stopEarly()
+			wait, stop := startVerify(ctx, mr, nil)
+			defer stop()
+			early = wait
 		}
 		results, connErr = checkAll(ctx, env, waiting, newRunning(mr.p), false)
 		for i, t := range waiting {
@@ -745,11 +745,13 @@ func applyMachine(ctx context.Context, mr *machineRun) {
 	if !mr.update {
 		var err error
 		preVerify, err = gateUpdates(ctx, mr, pre, early)
-		stopEarly() // No script runs while FAM changes the machine.
 		if err != nil {
 			setError(r, err)
 			return
 		}
+	}
+	if early != nil {
+		early() // No script runs while FAM changes the machine.
 	}
 	newApplyLoop(mr, pre).run(ctx, preVerify)
 }

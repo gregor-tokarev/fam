@@ -91,16 +91,20 @@ func runLocalShells(ctx context.Context, env *Env, rp *running, specs []VerifySp
 		if v.Event == "reconnect" {
 			continue
 		}
+		rp.begin(i, "verify "+v.Name)
+		var left atomic.Int32
+		left.Store(2)
 		for k, interactive := range []bool{false, true} {
 			sem <- struct{}{}
 			wg.Add(1)
-			rp.begin(2*i+k, "verify "+v.Name)
 			go func() {
 				defer wg.Done()
 				defer func() { <-sem }()
-				defer rp.end(2*i + k)
 				res, err := runVerify(ctx, env, v, interactive)
 				runs[i][k] = shellRun{row: verifyRow(v, verifyShells[k], res, err), ran: true}
+				if left.Add(-1) == 0 {
+					rp.end(i)
+				}
 			}()
 		}
 	}
