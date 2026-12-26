@@ -274,6 +274,7 @@ func restartUnit(ctx context.Context, env *Env, u Unit) error {
 	if err := needServiceManager(env, "restarting "+u.Name); err != nil {
 		return err
 	}
+	env.markChanging(ctx)
 	q := transport.Quote(u.Name)
 	var script string
 	if env.Facts.Init == "launchd" {

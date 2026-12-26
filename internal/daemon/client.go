@@ -13,6 +13,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -47,8 +49,21 @@ func socketPath() (sock string, watchDir string, ok bool) {
 	if ei, err := os.Stat(exe); err == nil {
 		exeKey = fmt.Sprintf("%s:%d:%d", exe, ei.Size(), ei.ModTime().UnixNano())
 	}
-	h := sha256.Sum256([]byte(version.Version + "\x00" + home + "\x00" + cache + "\x00" + exeKey))
+	h := sha256.Sum256([]byte(version.Version + "\x00" + home + "\x00" + cache + "\x00" + exeKey + "\x00" + localeEnv()))
 	return filepath.Join(dir, "d-"+hex.EncodeToString(h[:8])+".sock"), home, true
+}
+
+// localeEnv returns the variables that SSH clients usually forward (SendEnv LANG LC_*). The
+// sessions of a daemon have its values, so another locale gets another daemon.
+func localeEnv() string {
+	var kept []string
+	for _, kv := range os.Environ() {
+		if strings.HasPrefix(kv, "LANG=") || strings.HasPrefix(kv, "LC_") {
+			kept = append(kept, kv)
+		}
+	}
+	sort.Strings(kept)
+	return strings.Join(kept, "\x00")
 }
 
 var ensureMu sync.Mutex
@@ -290,7 +305,7 @@ func (p *Pool) WarmBootstrap(ctx context.Context, machine, target, sshConfig, ex
 	}
 	var w transport.WireConn
 	if resp.HasWire {
-		w = &daemonWire{sock: sock, machine: machine, target: target, sshConfig: sshConfig, sessionKey: resp.SessionKey, controlSock: resp.ControlSock}
+		w = &daemonWire{sock: sock, machine: machine, target: target, sshConfig: sshConfig, sessionKey: resp.SessionKey, controlSock: resp.ControlSock, login: resp.LoginShells}
 	}
 	return transport.BootstrapResult{
 		FactsRes:      resp.FactsRes,
@@ -299,6 +314,7 @@ func (p *Pool) WarmBootstrap(ctx context.Context, machine, target, sshConfig, ex
 		SpecHit:       resp.SpecHit,
 		SpecResults:   resp.SpecResults,
 		HasWire:       resp.HasWire,
+		ConnChanged:   resp.ConnChanged,
 		SessionKey:    resp.SessionKey,
 		ControlSock:   resp.ControlSock,
 	}, w, lease, nil
@@ -333,7 +349,7 @@ func (p *Pool) Refresh(ctx context.Context, machine, target, sshConfig, sessionK
 	if !resp.HasWire {
 		return nil, resp.ControlSock, false, nil
 	}
-	return &daemonWire{sock: sock, machine: machine, target: target, sshConfig: sshConfig, sessionKey: resp.SessionKey, controlSock: resp.ControlSock}, resp.ControlSock, true, nil
+	return &daemonWire{sock: sock, machine: machine, target: target, sshConfig: sshConfig, sessionKey: resp.SessionKey, controlSock: resp.ControlSock, login: resp.LoginShells}, resp.ControlSock, true, nil
 }
 
 // Reconnect implements transport.SessionPool.
@@ -356,6 +372,16 @@ func (p *Pool) Reconnect(ctx context.Context, machine, target, sshConfig, sessio
 	return decodeRPCErr(machine, target, resp)
 }
 
+// MarkChanged implements transport.SessionPool.
+func (p *Pool) MarkChanged(ctx context.Context, sessionKey, controlSock string) {
+	sock, _, ok := socketPath()
+	if !ok {
+		return
+	}
+	// Without an answer the daemon is gone, and its connections with it.
+	_, _ = p.callOnce(ctx, sock, rpcReq{Op: "changed", SessionKey: sessionKey, ControlSock: controlSock})
+}
+
 // daemonWire relays raw WireReq / WireResp frames to the daemon's pooled sshWire,
 // bound to both the verified sessionKey and the exact ControlMaster socket instance.
 type daemonWire struct {
@@ -365,7 +391,11 @@ type daemonWire struct {
 	sshConfig   string
 	sessionKey  string
 	controlSock string
+	login       bool
 }
+
+// LoginShells implements transport.WireConn.
+func (w *daemonWire) LoginShells() bool { return w.login }
 
 func (w *daemonWire) Call(ctx context.Context, req transport.WireReq) (transport.WireResp, error) {
 	_, br, cleanup, err := dialAndSend(ctx, w.sock, rpcReq{

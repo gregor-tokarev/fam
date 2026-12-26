@@ -22,6 +22,7 @@ type mgrCacheEntry struct {
 	installed map[string]bool
 	complete  bool
 	err       error
+	reads     transport.ReadRecorder
 }
 
 // managerCache deduplicates read-only package manager queries across a single checkAll pass.
@@ -78,8 +79,9 @@ func (c *managerCache) lookup(ctx context.Context, env *Env, mgr, pkg string, su
 		return false, false, nil
 	}
 	e.once.Do(func() {
-		e.installed, e.complete, e.err = queryManagerBulk(ctx, env, mgr, e.pkgs, sudo)
+		e.installed, e.complete, e.err = queryManagerBulk(transport.WithReadRecorder(ctx, &e.reads), env, mgr, e.pkgs, sudo)
 	})
+	e.reads.CopyTo(ctx)
 	if e.err != nil {
 		return false, true, e.err
 	}

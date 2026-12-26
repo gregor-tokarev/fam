@@ -98,7 +98,10 @@ type ConcurrencyProvider interface {
 // the remote worker only validates the CAS precondition and applies the primitive.
 type PrimOp struct {
 	Index int    `json:"index"`
-	Op    string `json:"op"` // "write", "symlink", or "skill_write"
+	Op    string `json:"op"` // "write", "symlink", "skill_write", "seq", or "same"
+
+	Steps []SeqStep `json:"steps,omitempty"` // seq: the commands of one task
+	Reqs  []SpecReq `json:"reqs,omitempty"`  // same: reads with the tags of their expected results
 
 	// Common observation metadata (not sent over wire).
 	Label  string `json:"-"`
@@ -117,8 +120,13 @@ type PrimOp struct {
 	StopAfter    bool    `json:"stop_after,omitempty"`
 	IfMissing    bool    `json:"if_missing,omitempty"`
 	IfSHA256     string  `json:"if_sha256,omitempty"`
+	IfMode       *uint32 `json:"if_mode,omitempty"`
 	IfLinkTarget *string `json:"if_link_target,omitempty"`
 	IfDigest     string  `json:"if_digest,omitempty"`
+	// Reload loads changed shell startup files right after the operation.
+	Reload bool `json:"reload,omitempty"`
+	// Want is the state after the operation. The batch stops after another state.
+	Want map[string]any `json:"want,omitempty"`
 }
 
 // PrimResult is the remote outcome of one PrimOp in a sequential primitive batch.
@@ -135,6 +143,11 @@ type PrimResult struct {
 	IsDir      bool   `json:"is_dir,omitempty"`
 	Managed    bool   `json:"managed,omitempty"`
 	Digest     string `json:"digest,omitempty"`
+	// Steps holds the results of the steps of a "seq" operation that ran.
+	Steps []WireResp `json:"steps,omitempty"`
+	// EnvChanged is true when the operation needs a new session before the next command. The
+	// batch then stopped. The caller calls MarkEnvChanged when it comes to this result.
+	EnvChanged bool `json:"-"`
 }
 
 // PrimBatcher executes a sequence of Go-planned dumb primitives in one remote round trip,
@@ -142,6 +155,8 @@ type PrimResult struct {
 type PrimBatcher interface {
 	SupportsPrimBatch() bool
 	BatchPrims(ctx context.Context, ops []PrimOp, onResult func(PrimResult)) error
+	// MarkEnvChanged makes the next RefreshSession start a new session.
+	MarkEnvChanged()
 }
 
 // SessionRefresher restarts a persistent remote session so later commands inherit updated
@@ -162,6 +177,8 @@ type SpecReq struct {
 	Script    string `json:"script,omitempty"`
 	Sudo      bool   `json:"sudo,omitempty"`
 	TimeoutMS int64  `json:"timeout_ms,omitempty"`
+	// Tag names the result that a "same" operation expects.
+	Tag string `json:"tag,omitempty"`
 }
 
 // Canonical speculative-check lookup keys shared by engine and transport.
@@ -178,8 +195,10 @@ type BootstrapResult struct {
 	SpecHit       bool
 	SpecResults   map[string]WireResp
 	HasWire       bool
-	SessionKey    string
-	ControlSock   string
+	// ConnChanged is true when FAM changed the machine after the connection was opened.
+	ConnChanged bool
+	SessionKey  string
+	ControlSock string
 }
 
 // IdentityError reports that SSH destination identity could not be verified or drifted.

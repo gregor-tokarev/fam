@@ -22,6 +22,7 @@ type sandbox struct {
 	project         string
 	sshProject      string
 	sshFreshProject string
+	fleetProject    string // the fleet fixture, on the fresh workers
 	sshFreshHomes   []string
 	work            string
 	sshConfig       string
@@ -42,6 +43,7 @@ func newSandbox(ctx context.Context, root, name, bin string, pklSeedDirs []strin
 		project:         filepath.Join(root, name, "project"),
 		sshProject:      filepath.Join(root, name, "project-ssh"),
 		sshFreshProject: filepath.Join(root, name, "project-ssh-fresh"),
+		fleetProject:    filepath.Join(root, name, "project-fleet"),
 		work:            filepath.Join(root, name, "work"),
 		sshConfig:       filepath.Join(root, name, "ssh_config"),
 	}
@@ -108,6 +110,14 @@ func newSandbox(ctx context.Context, root, name, bin string, pklSeedDirs []strin
 			return sb, nil
 		}
 		if err := sb.bootstrapProject(ctx, sb.sshFreshProject, sshMachinesPkl(cluster.user, freshAliases)); err != nil {
+			sb.sshProjectErr = err.Error()
+			return sb, nil
+		}
+		err := sb.bootstrapProject(ctx, sb.fleetProject, sshMachinesPkl(cluster.user, freshAliases))
+		if err == nil {
+			err = writeFleetFixture(sb.fleetProject)
+		}
+		if err != nil {
 			sb.sshProjectErr = err.Error()
 			return sb, nil
 		}

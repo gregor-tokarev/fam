@@ -449,6 +449,9 @@ type checked struct {
 	err error
 	// ran is false when FAM did not start the check after a connection error of another check.
 	ran bool
+	// reads is what the check read on the machine. readsKnown is false when FAM cannot compare it.
+	reads      []transport.SpecReq
+	readsKnown bool
 	// before is the result of Updater.Before after a satisfied check, when hasBefore is true.
 	before    string
 	hasBefore bool
@@ -506,7 +509,8 @@ func checkAll(ctx context.Context, env *Env, ts []Task, rp *running, before bool
 					b, berr = u.Before(ctx, env)
 				}()
 			}
-			c, err := check(ctx, env, t)
+			var rec transport.ReadRecorder
+			c, err := check(transport.WithReadRecorder(ctx, &rec), env, t)
 			bwg.Wait()
 			// A detail can be a part of the full output of a script: keep only a copy of the
 			// detail, so that the output does not stay in memory.
@@ -518,6 +522,7 @@ func checkAll(ctx context.Context, env *Env, ts []Task, rp *running, before bool
 				err = &CheckError{Conflict: c.Status == Conflict, Msg: err.Error()}
 			}
 			res := checked{c: c, err: err, ran: true}
+			res.reads, res.readsKnown = rec.Reads()
 			// A lost connection in Before leaves hasBefore false: the update then reads the value
 			// itself, right before it runs.
 			if withBefore && err == nil && c.Status == Satisfied && berr == nil {
@@ -700,7 +705,7 @@ func applyMachine(ctx context.Context, mr *machineRun) {
 	var preVerify map[int][2]shellRun
 	if !mr.update {
 		var err error
-		preVerify, err = gateUpdates(ctx, mr)
+		preVerify, err = gateUpdates(ctx, mr, pre)
 		if err != nil {
 			setError(r, err)
 			return
@@ -841,6 +846,9 @@ func applyTask(ctx context.Context, env *Env, t Task, pre *checked) (st Status, 
 		} else {
 			before, _ = u.Before(ctx, env)
 		}
+		if u.Updates() {
+			env.markChanging(ctx)
+		}
 		up, err := u.Update(ctx, env, before)
 		if err != nil {
 			return Failed, "update failed", err, touchApply
@@ -864,6 +872,7 @@ func applyTask(ctx context.Context, env *Env, t Task, pre *checked) (st Status, 
 		}
 		return Unchanged, up.Detail, nil, touchUpdate
 	}
+	env.markChanging(ctx)
 	detail, err = t.Apply(ctx, env)
 	if err != nil {
 		return Failed, c.Detail, err, touchApply

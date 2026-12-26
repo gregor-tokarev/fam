@@ -467,6 +467,12 @@ func (s *server) handleConn(parentCtx context.Context, conn net.Conn) {
 		writeResp(conn, rpcResp{OK: true})
 		go s.stop()
 		return
+	case "changed":
+		if p := s.lookupByKey(req.SessionKey); p != nil {
+			p.ssh.MarkChangedIfSock(req.ControlSock)
+		}
+		writeResp(conn, rpcResp{OK: true})
+		return
 	}
 
 	var ps *pooledSSH
@@ -559,6 +565,8 @@ func (s *server) handleConn(parentCtx context.Context, conn net.Conn) {
 			SpecHit:       res.SpecHit,
 			SpecResults:   res.SpecResults,
 			HasWire:       res.HasWire,
+			LoginShells:   ssh.ReloadsShellEnv(),
+			ConnChanged:   res.ConnChanged,
 			SessionKey:    ps.key,
 			ControlSock:   res.ControlSock,
 		}
@@ -603,7 +611,7 @@ func (s *server) handleConn(parentCtx context.Context, conn net.Conn) {
 		if evict && (transport.IsConnError(err) || ssh.IsMasterDead()) {
 			s.evictIfGen(ps, gen)
 		}
-		resp := rpcResp{HasWire: hasWire, SessionKey: ps.key, ControlSock: sock}
+		resp := rpcResp{HasWire: hasWire, LoginShells: ssh.ReloadsShellEnv(), SessionKey: ps.key, ControlSock: sock}
 		fillErr(&resp, err)
 		writeResp(conn, resp)
 

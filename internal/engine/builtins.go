@@ -172,6 +172,7 @@ func (t *BlockTask) Check(ctx context.Context, env *Env) (Check, error) {
 	var plan *PrimPlan
 	if fi.Type == "file" {
 		plan = writePrimPlan(p, want, mode, false, false, false, fi.SHA256, "")
+		plan.ifMode(fi)
 	}
 	return Check{Status: Change, Detail: detail, Plan: plan}, nil
 }

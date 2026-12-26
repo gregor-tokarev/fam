@@ -27,6 +27,86 @@ func sshMachinesPkl(user string, aliases []string) string {
 	return b.String()
 }
 
+// writeFleetFixture turns the project in dir into one with the shape of a real fleet: 8 bundles
+// with packages, scripts, files, skills, and verify scripts, and no reconnect script. The install
+// commands take no time, so the result is the time of FAM itself.
+func writeFleetFixture(dir string) error {
+	var imports strings.Builder
+	for i := 1; i <= 8; i++ {
+		fmt.Fprintf(&imports, "  import(\"bundles/fleet%d/bundle.pkl\")\n", i)
+		b := strings.ReplaceAll(fleetBundlePkl, "NN", fmt.Sprint(i))
+		files := map[string]string{"bundle.pkl": b}
+		for _, s := range []string{"a", "b"} {
+			name := fmt.Sprintf("fleet%d-%s", i, s)
+			files[name+"/SKILL.md"] = "---\nname: " + name + "\ndescription: Benchmark skill.\n---\n\n" + strings.Repeat("Benchmark text.\n", 100)
+		}
+		for rel, content := range files {
+			p := filepath.Join(dir, "bundles", fmt.Sprintf("fleet%d", i), rel)
+			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+				return err
+			}
+			if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+				return err
+			}
+		}
+	}
+	p := filepath.Join(dir, "config.pkl")
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return err
+	}
+	out := strings.Replace(string(b), "bundles {\n", "bundles {\n"+imports.String(), 1)
+	if err := os.WriteFile(p, []byte(out), 0o644); err != nil {
+		return err
+	}
+	tag := filepath.Join(dir, "bundles", "bench-tag.pkl")
+	if b, err = os.ReadFile(tag); err != nil {
+		return err
+	}
+	return os.WriteFile(tag, []byte(strings.Replace(string(b), `event = "reconnect"`, `event = "fresh_shell"`, 1)), 0o644)
+}
+
+const fleetBundlePkl = `amends "@fam/Bundle.pkl"
+import "@fam/tasks.pkl" as fam
+
+name = "fleetNN"
+
+tasks {
+  new fam.Package {
+    binary = "fleet-toolNN"
+    install = #"""
+      mkdir -p "$HOME/.local/bin"
+      printf '#!/bin/sh\necho "fleet-toolNN 1.0.0"\n' > "$HOME/.local/bin/fleet-toolNN"
+      chmod 0755 "$HOME/.local/bin/fleet-toolNN"
+      """#
+    update = "true"
+    uninstall = #"rm -f "$HOME/.local/bin/fleet-toolNN""#
+  }
+  new fam.File {
+    path = "~/.config/fleet/NN.conf"
+    content = "value = NN\n"
+  }
+  new fam.Script {
+    name = "state NN"
+    check = #"[ -f "$HOME/.local/share/fleet/NN" ] && exit 0 || exit 100"#
+    apply = #"mkdir -p "$HOME/.local/share/fleet" && touch "$HOME/.local/share/fleet/NN""#
+  }
+  new fam.Script {
+    name = "cache NN"
+    creates = "~/.local/share/fleet/cacheNN"
+    apply = #"mkdir -p "$HOME/.local/share/fleet" && touch "$HOME/.local/share/fleet/cacheNN""#
+  }
+  new fam.AgentSkill { source = "fleetNN-a" }
+  new fam.AgentSkill { source = "fleetNN-b" }
+}
+
+verify {
+  new { name = "tool NN"; event = "fresh_shell"; script = "fleet-toolNN --version | grep -q 1.0.0" }
+  new { name = "state NN"; event = "fresh_shell"; script = #"test -f "$HOME/.local/share/fleet/NN""# }
+  new { name = "config NN"; event = "fresh_shell"; script = #"grep -q NN "$HOME/.config/fleet/NN.conf""# }
+}
+`
+
 // writeFixture populates a benchmark FAM project inside dir and writes its
 // secrets source file outside the project, inside home.
 func writeFixture(dir, home, machinesPkl string) error {

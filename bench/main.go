@@ -223,6 +223,30 @@ func allCases(workers int) []benchCase {
 				},
 			},
 		)
+		// The fleet rows have more tasks and verify scripts, and no reconnect script.
+		fleet := func(name string, fresh bool, args ...string) benchCase {
+			return benchCase{
+				name:            fmt.Sprintf("%s, %s)", name, sshTag),
+				needsSSH:        true,
+				needsSSHProject: true,
+				prepare: func(sb *sandbox, _ int) (string, string, []string, func(), error) {
+					args := append(append([]string{}, args...), "--no-progress", "--base", sb.fleetProject)
+					if fresh {
+						return sb.home, sb.fleetProject, args, noop, sb.resetSSHFreshHomes()
+					}
+					out, err := sb.run(context.Background(), sb.home, sb.fleetProject, "apply", "--no-progress", "--base", sb.fleetProject)
+					if err != nil {
+						err = fmt.Errorf("setup fam apply: %s", compactErr(err, out))
+					}
+					return sb.home, sb.fleetProject, args, noop, err
+				},
+			}
+		}
+		cases = append(cases,
+			fleet("fam apply (fleet, fresh", true, "apply"),
+			fleet("fam apply (fleet, steady", false, "apply"),
+			fleet("fam apply --update (fleet", false, "apply", "--update"),
+		)
 	}
 
 	return cases
