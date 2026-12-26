@@ -59,6 +59,7 @@ func (l *applyLoop) buildChain(t Task) []chainOp {
 	paths := map[string]bool{}
 	end := l.secEnd[t]
 	restart := len(l.units) > 0
+	envDirty := false // like applyLoop.envDirty
 	for i := l.pos[t]; i < len(l.order); i++ {
 		x := l.order[i]
 		if i == end {
@@ -111,6 +112,12 @@ func (l *applyLoop) buildChain(t Task) []chainOp {
 			co.kind, co.op, restart = chainSeq, transport.PrimOp{Op: "seq", Steps: steps}, true
 		default:
 			return ops
+		}
+		if envDirty && x.Group() != "environment" {
+			ops[len(ops)-1].op.Reload, envDirty = true, false
+		}
+		if co.kind == chainPrim && (x.Group() == "environment" || mayChangeShellEnv(x)) {
+			envDirty = true
 		}
 		ops = append(ops, co)
 	}
@@ -172,6 +179,9 @@ func (l *applyLoop) runChain(ctx context.Context, t Task) {
 // finishChained reports a task that ran in a chain.
 func (l *applyLoop) finishChained(ctx context.Context, sectionName string, t Task, ch chained) {
 	l.step++
+	if ch.result.EnvChanged {
+		l.env.T.(transport.TaskBatcher).MarkEnvChanged()
+	}
 	if ch.err != nil {
 		l.afterChange(sectionName, t, Failed, ch.first.c.Detail, ch.err, touchApply)
 		return

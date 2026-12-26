@@ -1282,8 +1282,8 @@ def do_batch(rid, req, cancel_evt):
         except Exception as e:
             res = {"err": str(e)}
         res["index"] = idx
-        # Load a changed environment before the next command, not after each write.
-        if n + 1 == len(ops) or ops[n + 1].get("op") in ("seq", "same"):
+        # Load a changed environment where Go would refresh the session, not after each write.
+        if op.get("reload") or n + 1 == len(ops) or ops[n + 1].get("op") in ("seq", "same"):
             refresh_env()
         stale_env = env_stale()
         send({"id": rid, "prim": res, "env_changed": stale_env})

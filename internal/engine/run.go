@@ -746,9 +746,8 @@ func mayChangeShellEnv(t Task) bool {
 // restoreBlocks checks the FAM blocks of the shell startup files again after all other tasks.
 // An installer that runs later in the same apply (for example the Vite+ installer) can append
 // its own lines after a block that must stay at the end of the file. FAM puts the block back,
-// so that the next plan is satisfied. failed is true when a block fails, and wrote is true when FAM
-// changed a file.
-func restoreBlocks(ctx context.Context, env *Env, mr *machineRun, index map[Task]int) (failed, wrote bool) {
+// so that the next plan is satisfied. It returns true when a block fails.
+func restoreBlocks(ctx context.Context, env *Env, mr *machineRun, index map[Task]int) bool {
 	r := mr.res
 	var blocks []Task
 	for _, s := range mr.sects {
@@ -772,15 +771,16 @@ func restoreBlocks(ctx context.Context, env *Env, mr *machineRun, index map[Task
 				r.Tasks[i] = taskResult(t, Failed, "check failed", res.err)
 				r.Counts.Move(prev, string(Failed))
 				setError(r, res.err)
-				return true, wrote
+				return true
 			}
 		}
 		setError(r, connErr)
-		return true, wrote
+		return true
 	}
 	// A block with a satisfied result needs nothing. Each other block checks again right before
 	// FAM writes it, as before. After FAM writes one block, the results of the other blocks can be
 	// old (two startup files can be one file, a link), so each next block checks again.
+	wrote := false
 	for k, t := range blocks {
 		res := results[k]
 		if !wrote && res.err == nil && res.c.Status == Satisfied {
@@ -802,10 +802,10 @@ func restoreBlocks(ctx context.Context, env *Env, mr *machineRun, index map[Task
 			setError(r, err)
 		}
 		if st == Failed || err != nil {
-			return true, wrote
+			return true
 		}
 	}
-	return false, wrote
+	return false
 }
 
 // touch tells how a task may have changed the machine.

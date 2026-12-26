@@ -927,12 +927,8 @@ func (s *SSH) BatchPrims(ctx context.Context, ops []PrimOp, onResult func(PrimRe
 		if resp.Prim == nil {
 			return
 		}
-		if resp.EnvChanged {
-			s.wireMu.Lock()
-			s.envChanged = true
-			s.wireMu.Unlock()
-		}
 		pr := *resp.Prim
+		pr.EnvChanged = resp.EnvChanged
 		op := byIdx[pr.Index]
 		var opErr error
 		code := 0

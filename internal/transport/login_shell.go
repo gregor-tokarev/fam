@@ -92,6 +92,13 @@ func (s *SSH) MarkChangedIfSock(sock string) {
 	}
 }
 
+// MarkEnvChanged implements PrimBatcher.
+func (s *SSH) MarkEnvChanged() {
+	s.wireMu.Lock()
+	defer s.wireMu.Unlock()
+	s.envChanged = true
+}
+
 // ReloadsShellEnv reports whether the worker loads changed shell startup files itself.
 func (s *SSH) ReloadsShellEnv() bool {
 	w := s.getWire()

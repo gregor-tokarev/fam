@@ -109,14 +109,7 @@ func (l *applyLoop) run(ctx context.Context, preVerify map[int][2]shellRun) {
 	}
 	if !l.stopped && l.mutated {
 		l.mr.p.Stage("checking the shell blocks")
-		// Most blocks are still in place, so the verify scripts run at the same time. FAM runs them
-		// again when it had to put a block back.
-		early := l.verifyEarly(ctx)
-		var wrote bool
-		l.stopped, wrote = restoreBlocks(ctx, l.env, l.mr, l.index)
-		if runs := early(); !wrote && !l.stopped {
-			preVerify = runs
-		}
+		l.stopped = restoreBlocks(ctx, l.env, l.mr, l.index)
 		if l.r.Status == "error" {
 			return
 		}
@@ -141,33 +134,6 @@ func (l *applyLoop) run(ctx context.Context, preVerify map[int][2]shellRun) {
 		preVerify = nil
 	}
 	verifyMachineWithCache(ctx, l.mr, preVerify)
-}
-
-// verifyEarly starts the fresh_shell scripts when the worker can run them in one round trip. The
-// returned function waits for the results, and leaves out each script that did not finish.
-func (l *applyLoop) verifyEarly(ctx context.Context) func() map[int][2]shellRun {
-	tb, ok := l.env.T.(transport.TaskBatcher)
-	if !ok || !tb.ReloadsShellEnv() || l.reconnect {
-		return func() map[int][2]shellRun { return nil }
-	}
-	var specs []VerifySpec
-	var idx []int
-	for i, v := range l.mr.verify {
-		if v.Event == "fresh_shell" {
-			specs, idx = append(specs, v), append(idx, i)
-		}
-	}
-	done := make(chan [][2]shellRun, 1)
-	go func() { done <- runLoginShells(ctx, l.env, nil, specs, false) }()
-	return func() map[int][2]shellRun {
-		out := map[int][2]shellRun{}
-		for j, pair := range <-done {
-			if pair[0].ran && pair[1].ran && pair[0].err == nil && pair[1].err == nil {
-				out[idx[j]] = pair
-			}
-		}
-		return out
-	}
 }
 
 func (l *applyLoop) runSection(ctx context.Context, s Section) {
@@ -514,6 +480,9 @@ func (l *applyLoop) tryPrimBatch(ctx context.Context, s Section, ti int) int {
 	consumed := 0
 	for k, it := range items {
 		pr, ran := doneOps[it.idx]
+		if pr.EnvChanged {
+			pb.MarkEnvChanged()
+		}
 		if !ran {
 			if batchErr != nil {
 				l.step++

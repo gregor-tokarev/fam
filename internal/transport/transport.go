@@ -123,6 +123,8 @@ type PrimOp struct {
 	IfMode       *uint32 `json:"if_mode,omitempty"`
 	IfLinkTarget *string `json:"if_link_target,omitempty"`
 	IfDigest     string  `json:"if_digest,omitempty"`
+	// Reload loads changed shell startup files right after the operation.
+	Reload bool `json:"reload,omitempty"`
 	// Want is the state after the operation. The batch stops after another state.
 	Want map[string]any `json:"want,omitempty"`
 }
@@ -143,6 +145,9 @@ type PrimResult struct {
 	Digest     string `json:"digest,omitempty"`
 	// Steps holds the results of the steps of a "seq" operation that ran.
 	Steps []WireResp `json:"steps,omitempty"`
+	// EnvChanged is true when the operation needs a new session before the next command. The
+	// batch then stopped. The caller calls MarkEnvChanged when it comes to this result.
+	EnvChanged bool `json:"-"`
 }
 
 // PrimBatcher executes a sequence of Go-planned dumb primitives in one remote round trip,
@@ -150,6 +155,8 @@ type PrimResult struct {
 type PrimBatcher interface {
 	SupportsPrimBatch() bool
 	BatchPrims(ctx context.Context, ops []PrimOp, onResult func(PrimResult)) error
+	// MarkEnvChanged makes the next RefreshSession start a new session.
+	MarkEnvChanged()
 }
 
 // SessionRefresher restarts a persistent remote session so later commands inherit updated
