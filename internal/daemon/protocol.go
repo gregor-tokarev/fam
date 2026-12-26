@@ -6,7 +6,7 @@ import "github.com/gregor-tokarev/fam/internal/transport"
 // The daemon pools SSH ControlMaster + persistent wire sessions and relays raw WireReq/WireResp
 // frames without mirroring Transport methods or holding per-client spec caches.
 type rpcReq struct {
-	Op string `json:"op"` // ping, lease, stop, bootstrap, wire, wire_stream, refresh, reconnect
+	Op string `json:"op"` // ping, lease, stop, bootstrap, wire, wire_stream, refresh, reconnect, changed
 
 	Machine     string `json:"machine,omitempty"`
 	Target      string `json:"target,omitempty"`
@@ -31,6 +31,8 @@ type rpcResp struct {
 	ConnStderr  string `json:"conn_stderr,omitempty"`
 	IdentityErr bool   `json:"identity_err,omitempty"`
 	HasWire     bool   `json:"has_wire,omitempty"`
+	LoginShells bool   `json:"login_shells,omitempty"`
+	ConnChanged bool   `json:"conn_changed,omitempty"`
 	SessionKey  string `json:"session_key,omitempty"`
 	ControlSock string `json:"control_sock,omitempty"`
 

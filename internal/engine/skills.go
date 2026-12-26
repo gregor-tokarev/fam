@@ -465,10 +465,20 @@ func (t *SkillPruneTask) Kind() string { return "skills" }
 // Name implements Task.
 func (t *SkillPruneTask) Name() string { return "remove old skills" }
 
+// listScript prints the managed skills that the config does not keep.
 func (t *SkillPruneTask) listScript(env *Env) string {
+	keep := make([]string, 0, len(t.Keep))
+	for n := range t.Keep {
+		keep = append(keep, "'"+strings.ReplaceAll(n, "'", `'\''`)+"'")
+	}
+	sort.Strings(keep)
+	skip := ""
+	if len(keep) > 0 {
+		skip = `case "$n" in ` + strings.Join(keep, "|") + `) continue ;; esac; `
+	}
 	return fmt.Sprintf(`d=%s
 [ -d "$d" ] || exit 0
-for m in "$d"/*/%s; do [ -f "$m" ] && basename "$(dirname "$m")"; done; exit 0`, transport.Quote(env.Home(agentsSkills)), managedMarker)
+for m in "$d"/*/%s; do [ -f "$m" ] || continue; n=$(basename "$(dirname "$m")"); %sprintf '%%s\n' "$n"; done; exit 0`, transport.Quote(env.Home(agentsSkills)), managedMarker, skip)
 }
 
 func (t *SkillPruneTask) specReqs(env *Env) []transport.SpecReq {

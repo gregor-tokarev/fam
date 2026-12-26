@@ -216,6 +216,7 @@ func runPackageBatch(ctx context.Context, env *Env, batch []*PackageTask, pre ma
 		return nil, nil
 	}
 	label := fmt.Sprintf("install %d %s packages (batch)", len(pkgs), mgr)
+	env.markChanging(ctx)
 	r, err := env.UserScript(ctx, script, sudo, label, scriptTimeout)
 	if err != nil {
 		if transport.IsConnError(err) {

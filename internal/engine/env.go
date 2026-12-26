@@ -32,6 +32,13 @@ type Env struct {
 	aptUpdated bool
 }
 
+// markChanging tells the transport that FAM is about to change the machine.
+func (e *Env) markChanging(ctx context.Context) {
+	if ct, ok := e.T.(transport.ConnTracker); ok {
+		ct.MarkChanged(ctx)
+	}
+}
+
 func (e *Env) markRestarted(u Unit) {
 	if e.restarted == nil {
 		e.restarted = map[Unit]bool{}

@@ -42,6 +42,12 @@ type applyLoop struct {
 	batchedDone map[*PackageTask]batchPkgResult
 	step        int
 
+	// Chains (see apply_chain.go): the results of the first checks, the results of tasks that ran
+	// in a chain, and the tasks that must run alone.
+	first      map[Task]checked
+	chained    map[Task]chained
+	chainTried map[Task]bool
+
 	// Per-section state, reset at the start of each section.
 	units           []Unit
 	failedInSection bool
@@ -59,6 +65,9 @@ func newApplyLoop(mr *machineRun, pre map[Task]checked) *applyLoop {
 		pre:                pre,
 		index:              map[Task]int{},
 		batchedDone:        map[*PackageTask]batchPkgResult{},
+		first:              pre,
+		chained:            map[Task]chained{},
+		chainTried:         map[Task]bool{},
 	}
 	for t, res := range pre {
 		l.satisfied[t] = res.err == nil && res.c.Status == Satisfied
@@ -95,9 +104,19 @@ func (l *applyLoop) run(ctx context.Context, preVerify map[int][2]shellRun) {
 	if l.r.Status == "error" {
 		return
 	}
+	if l.mutated {
+		preVerify = nil
+	}
 	if !l.stopped && l.mutated {
 		l.mr.p.Stage("checking the shell blocks")
-		l.stopped = restoreBlocks(ctx, l.env, l.mr, l.index)
+		// Most blocks are still in place, so the verify scripts run at the same time. FAM runs them
+		// again when it had to put a block back.
+		early := l.verifyEarly(ctx)
+		var wrote bool
+		l.stopped, wrote = restoreBlocks(ctx, l.env, l.mr, l.index)
+		if runs := early(); !wrote && !l.stopped {
+			preVerify = runs
+		}
 		if l.r.Status == "error" {
 			return
 		}
@@ -119,11 +138,36 @@ func (l *applyLoop) run(ctx context.Context, preVerify map[int][2]shellRun) {
 			setError(l.r, err)
 			return
 		}
-	}
-	if l.mutated || l.reconnect {
 		preVerify = nil
 	}
 	verifyMachineWithCache(ctx, l.mr, preVerify)
+}
+
+// verifyEarly starts the fresh_shell scripts when the worker can run them in one round trip. The
+// returned function waits for the results, and leaves out each script that did not finish.
+func (l *applyLoop) verifyEarly(ctx context.Context) func() map[int][2]shellRun {
+	tb, ok := l.env.T.(transport.TaskBatcher)
+	if !ok || !tb.ReloadsShellEnv() || l.reconnect {
+		return func() map[int][2]shellRun { return nil }
+	}
+	var specs []VerifySpec
+	var idx []int
+	for i, v := range l.mr.verify {
+		if v.Event == "fresh_shell" {
+			specs, idx = append(specs, v), append(idx, i)
+		}
+	}
+	done := make(chan [][2]shellRun, 1)
+	go func() { done <- runLoginShells(ctx, l.env, nil, specs, false) }()
+	return func() map[int][2]shellRun {
+		out := map[int][2]shellRun{}
+		for j, pair := range <-done {
+			if pair[0].ran && pair[1].ran && pair[0].err == nil && pair[1].err == nil {
+				out[idx[j]] = pair
+			}
+		}
+		return out
+	}
 }
 
 func (l *applyLoop) runSection(ctx context.Context, s Section) {
@@ -145,6 +189,16 @@ func (l *applyLoop) runSection(ctx context.Context, s Section) {
 				l.r.Counts.Add(string(Skipped))
 				continue
 			}
+		}
+		if _, ok := l.chained[t]; !ok && (l.preChecked(t) == nil || hasPendingUpdate(t)) {
+			if pt, isPkg := t.(*PackageTask); !isPkg || l.batchedDone[pt].detail == "" {
+				l.runChain(ctx, t)
+			}
+		}
+		if ch, ok := l.chained[t]; ok {
+			delete(l.chained, t)
+			l.finishChained(ctx, s.Name, t, ch)
+			continue
 		}
 		// After an apply, update, or restart, refresh the next segment in parallel: either a run
 		// of previously-satisfied tasks, or a contiguous run of filesystem tasks on a PrimBatcher.
@@ -448,6 +502,7 @@ func (l *applyLoop) tryPrimBatch(ctx context.Context, s Section, ti int) int {
 		return 0
 	}
 
+	l.env.markChanging(ctx)
 	doneOps := make(map[int]transport.PrimResult, len(ops))
 	batchErr := pb.BatchPrims(ctx, ops, func(pr transport.PrimResult) {
 		doneOps[pr.Index] = pr
@@ -473,16 +528,8 @@ func (l *applyLoop) tryPrimBatch(ctx context.Context, s Section, ti int) int {
 		}
 		l.step++
 		consumed++
-		if pr.Err != "" {
-			err := errors.New(pr.Err)
-			if it.plan.SudoKind != "" {
-				err = sudoHint(err, it.plan.Op.Sudo, it.plan.SudoKind)
-			}
+		if err := primError(it.plan, pr); err != nil {
 			l.afterChange(s.Name, it.task, Failed, it.detail, err, touchApply)
-			break
-		}
-		if verr := verifyPrimResult(it.plan, pr); verr != nil {
-			l.afterChange(s.Name, it.task, Failed, it.detail, verr, touchApply)
 			break
 		}
 		l.afterChange(s.Name, it.task, Changed, it.detail, nil, touchApply)
@@ -507,8 +554,11 @@ func overlapsPath(seen map[string]bool, p string) bool {
 func verifyPrimResult(plan *PrimPlan, pr transport.PrimResult) error {
 	switch plan.Op.Op {
 	case "write":
-		if !pr.Exists || pr.Type != "file" || pr.SHA256 != plan.WantSHA256 || pr.Mode != uint32(plan.WantMode.Perm()) {
+		if !pr.Exists || pr.Type != "file" || pr.SHA256 != plan.WantSHA256 {
 			return errors.New("the check still finds a difference after apply")
+		}
+		if want := uint32(plan.WantMode.Perm()); pr.Mode != want {
+			return fmt.Errorf("the check still finds a difference after apply: mode %04o -> %04o", pr.Mode, want)
 		}
 	case "symlink":
 		if !pr.Exists || pr.Type != "link" || pr.Target != plan.WantTarget {

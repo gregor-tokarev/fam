@@ -122,7 +122,11 @@ func RawFactsSHA(b []byte) string {
 func (s *SSH) lookupSpec(ctx context.Context, key string) (WireResp, bool, error) {
 	s.wireMu.Lock()
 	sc := s.specCache
+	resp, ok := s.takeReplay(key)
 	s.wireMu.Unlock()
+	if ok {
+		return resp, true, nil
+	}
 	if sc == nil {
 		return WireResp{}, false, nil
 	}
@@ -225,6 +229,7 @@ func (s *SSH) BootstrapSpec(ctx context.Context, factsScript, secretsRelPath, ex
 			s.sendEnv = sendEnv
 			s.setEnv = setEnv
 			s.specCache = sc
+			s.connChanged = res.ConnChanged
 			s.wireMu.Unlock()
 			if oldSC != nil {
 				oldSC.finish(errSpecMissed)
@@ -330,6 +335,7 @@ func (s *SSH) WarmBootstrap(ctx context.Context, factsScript, secretsRelPath, ex
 					SpecHit:       resp.SpecHit,
 					SpecResults:   resp.SpecResults,
 					HasWire:       true,
+					ConnChanged:   s.ConnChanged(),
 					ControlSock:   s.ControlSock(),
 				}, s.currentWireGen(), nil
 			}
@@ -376,6 +382,7 @@ func (s *SSH) bootstrapCold(ctx context.Context, factsScript, secretsRelPath, ex
 	s.specCache = nil
 	s.masterPinned = false
 	s.masterDead = false
+	s.connChanged = false
 	if wasPooled {
 		s.pooled = false
 		s.poolLease = nil
@@ -638,9 +645,10 @@ func (s *SSH) readWireHandshake(ctx context.Context, proc *startedSSH, start tim
 			return "FAM-WIRE-NONE", true, nil
 		}
 		trimmed := strings.TrimSpace(line)
-		if trimmed == "FAM-WIRE-PY3" {
+		if trimmed == "FAM-WIRE-PY3" || trimmed == "FAM-WIRE-PY3 login" {
 			close(proc.done)
-			return trimmed, false, nil
+			proc.login = strings.HasSuffix(trimmed, " login")
+			return "FAM-WIRE-PY3", false, nil
 		}
 		if trimmed == "FAM-WIRE-NONE" {
 			// Keep context cancellation active all the way through Wait() on no-worker paths.
@@ -930,6 +938,7 @@ func (s *SSH) ensureDirectMasterLocked(ctx context.Context) error {
 	s.wireMu.Lock()
 	s.masterPinned = true
 	s.masterDead = false
+	s.connChanged = false
 	s.wireMu.Unlock()
 	return nil
 }
@@ -999,6 +1008,7 @@ func (s *SSH) ensurePooledMasterLocked(ctx context.Context) error {
 	s.controlSock = sock
 	s.masterPinned = true
 	s.masterDead = false
+	s.connChanged = false
 	s.wireMu.Unlock()
 	return nil
 }
@@ -1023,12 +1033,15 @@ func (s *SSH) RefreshSession(ctx context.Context) error {
 	unreusable := s.unreusable
 	pinned := s.masterPinned
 	curSock := s.controlSock
+	// The worker loads changed shell startup files itself, before the next command. It reports
+	// only a change that needs a new session.
+	reloads := s.wire != nil && s.wire.LoginShells() && !s.envChanged
 	s.envChanged = false
 	s.wireMu.Unlock()
 	if dead {
 		return &ConnError{Machine: s.Machine, Target: s.Target, Stderr: "SSH control master is not active"}
 	}
-	if !hasPy3 {
+	if !hasPy3 || reloads {
 		return nil
 	}
 	// Never split one active transport across two hosts if SSH config changed mid-run.
@@ -1119,6 +1132,9 @@ func (s *SSH) startWorkerLocked(ctx context.Context) error {
 	s.closeWire()
 	s.wireMu.Lock()
 	wasPinned := s.masterPinned
+	if !wasPinned {
+		s.connChanged = false
+	}
 	s.wireMu.Unlock()
 	proc, err := s.startSSHProcess(ctx, wireLaunchSnippet())
 	if err != nil {

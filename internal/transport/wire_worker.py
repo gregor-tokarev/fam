@@ -8,6 +8,8 @@
 # Cross-references for the two protocol formats that must agree with Go:
 #   - skill digest format (`<sha256> <relpath> <true|false>` sorted + sha256):
 #     internal/engine/skills.go (SkillSource.digest / remoteDigest) and internal/transport/local.go (localSkillCheck).
+#   - login shells (LOGIN_ENV below) reproduce what sshd starts for a command:
+#     internal/transport/login_shell.go builds the command strings.
 #   - facts raw digest (sha256 of stdout with trailing CR/LF stripped):
 #     internal/transport/ssh_bootstrap.go (RawFactsSHA) and internal/facts/cache.go (RawHash).
 
@@ -22,9 +24,15 @@ import hashlib
 import io
 import json
 import os
+try:
+    import pwd
+except ImportError:
+    pwd = None
 import re
+import select
 import shutil
 import signal
+import socket
 import stat
 import subprocess
 import sys
@@ -36,6 +44,7 @@ import time
 FACTS_RAW = os.environ.pop("FAM_FACTS_RAW", "")
 FACTS_SHA = hashlib.sha256(FACTS_RAW.rstrip("\r\n").encode("utf-8")).hexdigest() if FACTS_RAW else ""
 SPEC_B64 = os.environ.pop("FAM_SPEC_B64", "")
+LOGIN_PID = os.environ.pop("FAM_LOGIN_PID", "")
 
 
 def _collect_env_watch_paths():
@@ -82,13 +91,31 @@ def _collect_env_watch_paths():
 
 
 ENV_WATCH_PATHS = _collect_env_watch_paths()
+# sshd and PAM read these files, not the shell: only a new SSH session sees a change.
+SESSION_WATCH_PATHS = [
+    "/etc/environment",
+    os.path.expanduser("~/.ssh/environment"),
+    os.path.expanduser("~/.pam_environment"),
+]
+# Only a new SSH connection sees a change of these files (login, groups, limits).
+CONN_WATCH_PATHS = SESSION_WATCH_PATHS + [
+    "/etc/passwd",
+    "/etc/group",
+    "/etc/ssh/sshd_config",
+    "/etc/ssh/sshd_config.d",
+    "/etc/pam.d",
+    "/etc/security",
+    "/etc/security/limits.conf",
+    "/etc/security/limits.d",
+    os.path.expanduser("~/.ssh/rc"),
+]
 
 
-def _snapshot_env_files():
+def _snapshot_files(watch):
     # Record both lstat (symlink itself) and stat (resolved target) so edits through a symlinked
     # startup file (e.g. ~/.bashrc -> ~/dotfiles/bashrc) invalidate warm sessions immediately.
     snap = []
-    for p in ENV_WATCH_PATHS:
+    for p in watch:
         try:
             lst = os.lstat(p)
             lmeta = (lst.st_mtime_ns, lst.st_size, lst.st_ino)
@@ -103,9 +130,62 @@ def _snapshot_env_files():
     return tuple(snap)
 
 
-ENV_SNAPSHOT = _snapshot_env_files()
+ENV_SNAPSHOT = _snapshot_files(ENV_WATCH_PATHS)
+SESSION_SNAPSHOT = _snapshot_files(SESSION_WATCH_PATHS)
+CONN_SNAPSHOT = _snapshot_files(CONN_WATCH_PATHS)
+
+
+def _read_login_env():
+    # The environment that sshd gave to the login shell, before any startup file ran. The launch
+    # script exports the PID of that shell, and the shell stays alive as our ancestor.
+    # Returns None when it is not available (no /proc, or the shell replaced itself).
+    try:
+        pid = int(LOGIN_PID)
+        with open("/proc/%d/cmdline" % pid, "rb") as f:
+            argv = f.read().split(b"\0")
+        if len(argv) < 3 or argv[1] != b"-c" or b"FAM_LOGIN_PID" not in argv[2]:
+            return None
+        with open("/proc/%d/environ" % pid, "rb") as f:
+            raw = f.read()
+    except (OSError, ValueError):
+        return None
+    env = _parse_environ(raw)
+    return env if env.get(b"HOME") and _login_shell_of(env) else None
+
+
+def _parse_environ(raw):
+    env = {}
+    for kv in raw.split(b"\0"):
+        k, eq, v = kv.partition(b"=")
+        if k and eq:
+            env[k] = v
+    return env
+
+
+def _login_shell_of(env):
+    sh = env.get(b"SHELL")
+    if not sh and pwd is not None:
+        try:
+            sh = os.fsencode(pwd.getpwuid(os.getuid()).pw_shell)
+        except KeyError:
+            sh = b""
+    return sh
+
+
+LOGIN_ENV = _read_login_env()
+LOGIN_SHELL = _login_shell_of(LOGIN_ENV) if LOGIN_ENV else b""
+# Bash also reads ~/.bashrc when stdin is a socket, so login shells get the stdin type of sshd.
+try:
+    STDIN_IS_SOCKET = stat.S_ISSOCK(os.fstat(0).st_mode)
+except OSError:
+    STDIN_IS_SOCKET = False
+# The environment of commands. None is the environment of this process.
+WORK_ENV = None
+RELOAD_FAILED = False
+ENV_LOCK = threading.Lock()
 
 OUT_LOCK = threading.Lock()
+LOGIN_PARALLEL = max(8, min(16, os.cpu_count() or 2))
 EXEC_SEM = threading.Semaphore(max(8, min(16, (os.cpu_count() or 2) * 4)))
 STOP_EVT = threading.Event()
 ACTIVE_LOCK = threading.Lock()
@@ -317,16 +397,18 @@ def sudo_hint(msg, sudo):
     return msg
 
 
-def run_subproc(cmd, stdin_bytes=b"", timeout_ms=0, env=None, rid=None, cancel_evt=None):
+def run_subproc(cmd, stdin_bytes=b"", timeout_ms=0, env=None, rid=None, cancel_evt=None, stdin=None, cwd=None, executable=None):
     t0 = time.monotonic()
     if is_canceled(cancel_evt):
         return -1, b"", b"", 0, False
     p = subprocess.Popen(
         cmd,
-        stdin=subprocess.PIPE if stdin_bytes else subprocess.DEVNULL,
+        stdin=stdin if stdin is not None else (subprocess.PIPE if stdin_bytes else subprocess.DEVNULL),
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         env=env,
+        cwd=cwd,
+        executable=executable,
         start_new_session=True,
     )
     register_proc(rid, p)
@@ -349,6 +431,188 @@ def run_subproc(cmd, stdin_bytes=b"", timeout_ms=0, env=None, rid=None, cancel_e
         unregister_proc(rid, p)
     dur_ms = int((time.monotonic() - t0) * 1000)
     return code, out, err, dur_ms, timed_out
+
+
+@contextlib.contextmanager
+def _closed_stdin():
+    # stdin at end of file, with the same type (pipe or socket) that sshd uses.
+    if STDIN_IS_SOCKET:
+        a, b = socket.socketpair()
+        a.close()
+        try:
+            yield b.fileno()
+        finally:
+            b.close()
+        return
+    r, w = os.pipe()
+    os.close(w)
+    try:
+        yield r
+    finally:
+        os.close(r)
+
+
+# Makes the terminal on stdin the controlling terminal, then becomes the shell. Python ignores
+# SIGPIPE and SIGXFSZ and can add LC_CTYPE: undo that, so that the shell starts as under sshd.
+TTY_HELPER_PY = """
+import fcntl, os, signal, sys, termios
+fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+for n in ("SIGPIPE", "SIGXFSZ"):
+    if hasattr(signal, n):
+        signal.signal(getattr(signal, n), signal.SIG_DFL)
+env = dict(os.environb)
+if sys.argv[1] != "1":
+    env.pop(b"LC_CTYPE", None)
+a = [os.fsencode(x) for x in sys.argv[2:]]
+os.execve(a[0], [os.path.basename(a[0]), b"-c", a[1]], env)
+"""
+
+
+SETSID_LOCK = threading.Lock()
+SETSID = None
+
+
+def _setsid():
+    # `setsid -c` (util-linux, BusyBox) does the same as TTY_HELPER_PY and starts faster.
+    # Returns "" when this machine does not have it.
+    global SETSID
+    with SETSID_LOCK:
+        if SETSID is None:
+            SETSID = ""
+            exe = shutil.which("setsid")
+            if exe:
+                master, slave = os.openpty()
+                try:
+                    if subprocess.call([exe, "-c", "true"], stdin=slave, stdout=slave, stderr=slave) == 0:
+                        SETSID = exe
+                except OSError:
+                    pass
+                finally:
+                    os.close(slave)
+                    os.close(master)
+        return SETSID
+
+
+def login_env_for(command):
+    env = dict(LOGIN_ENV)
+    if b"SSH_ORIGINAL_COMMAND" in env:
+        env[b"SSH_ORIGINAL_COMMAND"] = command
+    return env
+
+
+def run_login(command, timeout_ms=0, rid=None, cancel_evt=None):
+    # Like `ssh -T host command`: a new login shell in the environment of sshd.
+    command = command.encode("utf-8", "surrogateescape")
+    env = login_env_for(command)
+    with _closed_stdin() as fd:
+        return run_subproc(
+            [os.path.basename(LOGIN_SHELL), b"-c", command],
+            executable=LOGIN_SHELL,
+            env=env,
+            cwd=env[b"HOME"],
+            stdin=fd,
+            timeout_ms=timeout_ms,
+            rid=rid,
+            cancel_evt=cancel_evt,
+        )
+
+
+def run_login_tty(command, term, timeout_ms=0, rid=None, cancel_evt=None):
+    # Like `ssh -tt host command`: the same shell on a new terminal.
+    t0 = time.monotonic()
+    if is_canceled(cancel_evt):
+        return -1, b"", b"", 0, False
+    command = command.encode("utf-8", "surrogateescape")
+    env = login_env_for(command)
+    master, slave = os.openpty()
+    try:
+        env[b"SSH_TTY"] = os.fsencode(os.ttyname(slave))
+        env[b"TERM"] = os.fsencode(term)
+        setsid = _setsid()
+        if setsid:
+            argv = [setsid, "-c", LOGIN_SHELL, "-c", command]
+        else:
+            keep = b"1" if b"LC_CTYPE" in env else b"0"
+            argv = [sys.executable, "-I", "-S", "-c", TTY_HELPER_PY, keep, LOGIN_SHELL, command]
+        p = subprocess.Popen(
+            argv,
+            stdin=slave,
+            stdout=slave,
+            stderr=slave,
+            env=env,
+            cwd=env[b"HOME"],
+            start_new_session=not setsid,
+        )
+    except Exception:
+        os.close(master)
+        raise
+    finally:
+        os.close(slave)
+    register_proc(rid, p)
+    out = []
+    timed_out = False
+    deadline = t0 + timeout_ms / 1000.0 if timeout_ms and timeout_ms > 0 else None
+    try:
+        if is_canceled(cancel_evt):
+            kill_proc(p)
+        while True:
+            # Read the exit status first: output from before the exit is then still in the buffer.
+            ended = p.poll() is not None
+            ready, _, _ = select.select([master], [], [], 0 if ended else 0.05)
+            if ready:
+                try:
+                    b = os.read(master, 65536)
+                except OSError:
+                    b = b""
+                if b:
+                    out.append(b)
+                    continue
+                break
+            if ended:
+                break
+            if deadline is not None and time.monotonic() > deadline:
+                timed_out = True
+                kill_proc(p)
+                break
+        # The terminal can close a moment before the shell ends.
+        try:
+            p.wait(timeout=None if deadline is None else max(0.1, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            kill_proc(p)
+            p.wait()
+    finally:
+        os.close(master)
+        unregister_proc(rid, p)
+    code = -1 if timed_out else p.returncode
+    return code, b"".join(out), b"", int((time.monotonic() - t0) * 1000), timed_out
+
+
+def refresh_env():
+    # When a shell startup file changed, read the environment of a new login shell, so that the
+    # next commands see it. Without LOGIN_ENV, the client starts a new worker instead.
+    global WORK_ENV, ENV_SNAPSHOT, ENV_WATCH_PATHS, RELOAD_FAILED
+    if LOGIN_ENV is None:
+        return
+    with ENV_LOCK:
+        if RELOAD_FAILED or _snapshot_files(ENV_WATCH_PATHS) == ENV_SNAPSHOT:
+            return
+        paths = _collect_env_watch_paths()
+        snap = _snapshot_files(paths)
+        mark = b"\0FAM-ENV\0"
+        code, out, _, _, _ = run_login("sh -c 'printf \"\\0FAM-ENV\\0\"; exec cat /proc/$$/environ'", timeout_ms=60000)
+        env = _parse_environ(out[out.rindex(mark) + len(mark):]) if code == 0 and mark in out else {}
+        if not env.get(b"HOME"):
+            RELOAD_FAILED = True
+            return
+        WORK_ENV, ENV_WATCH_PATHS, ENV_SNAPSHOT = env, paths, snap
+
+
+def env_stale():
+    # True when commands miss a change that this worker cannot load itself.
+    if RELOAD_FAILED or _snapshot_files(SESSION_WATCH_PATHS) != SESSION_SNAPSHOT:
+        return True
+    return LOGIN_ENV is None and _snapshot_files(ENV_WATCH_PATHS) != ENV_SNAPSHOT
 
 
 def do_stat(req, rid=None, cancel_evt=None):
@@ -484,7 +748,7 @@ def do_write(req, rid=None, cancel_evt=None):
             if cur.get("exists"):
                 return {"stale": True, "duration_ms": int((time.monotonic() - t0) * 1000)}
         else:
-            if not cur.get("exists") or cur.get("type") != "file" or cur.get("sha256") != req.get("if_sha256"):
+            if not cur.get("exists") or cur.get("type") != "file" or cur.get("sha256") != req.get("if_sha256") or req.get("if_mode") not in (None, cur.get("mode")):
                 return {"stale": True, "duration_ms": int((time.monotonic() - t0) * 1000)}
 
     err = write_bytes(p, data, mode, sudo, rid=rid, cancel_evt=cancel_evt)
@@ -790,9 +1054,9 @@ def do_exec(req, rid=None, cancel_evt=None):
     stdin_bytes = base64.b64decode(req["stdin_b64"]) if req.get("stdin_b64") else b""
     timeout_ms = int(req.get("timeout_ms", 0))
     cmd = ["sudo", "-n", "sh", "-c", script] if req.get("sudo") else ["sh", "-c", script]
+    refresh_env()
     with EXEC_SEM:
-        code, out, err, dur_ms, timed_out = run_subproc(cmd, stdin_bytes=stdin_bytes, timeout_ms=timeout_ms, rid=rid, cancel_evt=cancel_evt)
-    env_changed = _snapshot_env_files() != ENV_SNAPSHOT
+        code, out, err, dur_ms, timed_out = run_subproc(cmd, stdin_bytes=stdin_bytes, timeout_ms=timeout_ms, env=WORK_ENV, rid=rid, cancel_evt=cancel_evt)
     res = {
         "code": code,
         "stdout_b64": base64.b64encode(out).decode("ascii"),
@@ -800,9 +1064,64 @@ def do_exec(req, rid=None, cancel_evt=None):
         "duration_ms": dur_ms,
         "timed_out": timed_out,
     }
-    if env_changed:
+    if env_stale():
         res["env_changed"] = True
     return res
+
+
+def tagged(res):
+    # The tag names the state that a read-only request found. The client sends it back in a
+    # "same" operation to ask whether the state is still the same.
+    state = {k: v for k, v in res.items() if k not in ("duration_ms", "env_changed")}
+    res["tag"] = hashlib.sha256(json.dumps(state, sort_keys=True).encode("utf-8")).hexdigest()[:32]
+    return res
+
+
+def do_login_shells(rid, req, cancel_evt):
+    # Runs each item in new login shells: first the command without a terminal ("0"), then the
+    # one with a terminal ("1"). An item without a result did not run: the client then uses SSH.
+    if LOGIN_ENV is None or env_stale():
+        send({"id": rid, "done": True, "stale": True})
+        return
+    conn_same = _snapshot_files(CONN_WATCH_PATHS) == CONN_SNAPSHOT
+
+    def run_item(it):
+        timeout_ms = int(it.get("timeout_ms", 0))
+        for shell in ("plain", "tty"):
+            command = it.get(shell)
+            if not command or is_canceled(cancel_evt):
+                continue
+            try:
+                if shell == "tty":
+                    r = run_login_tty(command, req.get("term", ""), timeout_ms, rid, cancel_evt)
+                else:
+                    r = run_login(command, timeout_ms, rid, cancel_evt)
+            except Exception as e:
+                send({"id": rid, "spec_key": it["key"] + ":" + shell, "spec_resp": {"err": str(e)}})
+                return
+            code, out, err, dur_ms, timed_out = r
+            if is_canceled(cancel_evt):
+                return
+            send({"id": rid, "spec_key": it["key"] + ":" + shell, "spec_resp": {
+                "code": code if code >= 0 or timed_out else 128 - code,
+                "stdout_b64": base64.b64encode(out).decode("ascii"),
+                "stderr_b64": base64.b64encode(err).decode("ascii"),
+                "duration_ms": dur_ms,
+                "timed_out": timed_out,
+            }})
+            if code != 0 and it.get("stop_on_fail"):
+                return
+
+    items = req.get("items") or []
+    first = [it for it in items if not it.get("new_conn")]
+    if first:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(LOGIN_PARALLEL, len(first))) as lp:
+            list(lp.map(run_item, first))
+    if conn_same:
+        for it in items:
+            if it.get("new_conn"):
+                run_item(it)
+    send({"id": rid, "done": True})
 
 
 def _run_spec_reqs(sub_reqs, rid, cancel_evt, on_item):
@@ -849,14 +1168,15 @@ def do_spec_batch(rid, req, cancel_evt):
 
 
 def do_warm_bootstrap(rid, req, cancel_evt):
-    if _snapshot_env_files() != ENV_SNAPSHOT:
+    refresh_env()
+    if env_stale():
         return {"env_changed": True}
     facts_script = req.get("facts_script", "")
     secrets_rel = req.get("secrets_rel", "")
     expected_sha = req.get("facts_sha", "")
     sub_reqs = req.get("reqs") or []
     with EXEC_SEM:
-        fcode, fout, ferr, fdur, fto = run_subproc(["sh", "-c", facts_script], timeout_ms=120000, rid=rid, cancel_evt=cancel_evt)
+        fcode, fout, ferr, fdur, fto = run_subproc(["sh", "-c", facts_script], timeout_ms=120000, env=WORK_ENV, rid=rid, cancel_evt=cancel_evt)
     live_sha = hashlib.sha256(fout.rstrip(b"\r\n")).hexdigest() if fcode == 0 else ""
     sec_exists = False
     sec_b64 = ""
@@ -886,15 +1206,47 @@ def do_warm_bootstrap(rid, req, cancel_evt):
     }
 
 
+def do_seq(op, rid, cancel_evt):
+    # The commands of one task, in order. A step with a code in "ok" continues, a code in "end"
+    # completes the task, and any other result stops the batch. Go reads the results.
+    out = []
+    for st in op.get("steps") or []:
+        if is_canceled(cancel_evt):
+            return {"steps": out, "stop": True}
+        if st.get("op") == "stat":
+            res = do_stat(st, rid=rid, cancel_evt=cancel_evt)
+            code = -1 if res.get("err") else (0 if res.get("exists") else 3)
+        else:
+            res = do_exec(st, rid=rid, cancel_evt=cancel_evt)
+            code = -1 if res.get("err") or res.get("timed_out") else res["code"]
+        out.append(res)
+        if res.get("env_changed"):
+            return {"steps": out, "stop": True}
+        if code in (st.get("end") or []):
+            break
+        if not st.get("any") and code not in (st.get("ok") or []):
+            return {"steps": out, "stop": True}
+    return {"steps": out}
+
+
+def do_same(op, rid, cancel_evt):
+    # Reads again what the checks of satisfied tasks read. "stale" when a result is different.
+    want = {r["key"]: r["tag"] for r in op.get("reqs") or []}
+    got = {}
+    _run_spec_reqs(op.get("reqs") or [], rid, cancel_evt, lambda skey, res: got.__setitem__(skey, res.get("tag")))
+    return {} if got == want else {"stale": True}
+
+
 def do_batch(rid, req, cancel_evt):
-    # Sequential execution of Go-planned dumb primitives (write, symlink, skill_write).
+    # Sequential execution of Go-planned operations: dumb primitives (write, symlink,
+    # skill_write), the commands of a task (seq), and the reads of satisfied tasks (same).
     # Stops at the first error or CAS mismatch ("stale") so Go owns all conflict/error rules.
     for op in req.get("ops") or []:
         if is_canceled(cancel_evt):
             break
         idx = op.get("index", 0)
         kind = op.get("op", "")
-        fn = HANDLERS.get(kind)
+        fn = BATCH_HANDLERS.get(kind) or HANDLERS.get(kind)
         if fn is None:
             send({"id": rid, "prim": {"index": idx, "err": f"unknown primitive op {kind}"}})
             break
@@ -903,18 +1255,27 @@ def do_batch(rid, req, cancel_evt):
         except Exception as e:
             res = {"err": str(e)}
         res["index"] = idx
-        send({"id": rid, "prim": res})
-        if res.get("stale") or res.get("err") or op.get("stop_after"):
+        stale_env = env_stale()
+        send({"id": rid, "prim": res, "env_changed": stale_env})
+        # A write can end without an error and still not have the wanted state.
+        missed = any(res.get(k) != v for k, v in (op.get("want") or {}).items())
+        if missed or stale_env or res.get("stop") or res.get("stale") or res.get("err") or op.get("stop_after"):
             break
     send({"id": rid, "done": True})
 
 
 # Strictly read-only handlers allowed inside speculative pre-check batches.
 SPEC_HANDLERS = {
-    "stat": lambda req, rid, ev: do_stat(req, rid=rid, cancel_evt=ev),
-    "read": lambda req, rid, ev: do_read(req, rid=rid, cancel_evt=ev),
-    "skill_check": lambda req, rid, ev: do_skill_check(req),
-    "exec": lambda req, rid, ev: do_exec(req, rid=rid, cancel_evt=ev),
+    "stat": lambda req, rid, ev: tagged(do_stat(req, rid=rid, cancel_evt=ev)),
+    "read": lambda req, rid, ev: tagged(do_read(req, rid=rid, cancel_evt=ev)),
+    "skill_check": lambda req, rid, ev: tagged(do_skill_check(req)),
+    "exec": lambda req, rid, ev: tagged(do_exec(req, rid=rid, cancel_evt=ev)),
+}
+
+# Allowed only inside a batch.
+BATCH_HANDLERS = {
+    "seq": do_seq,
+    "same": do_same,
 }
 
 HANDLERS = {
@@ -926,23 +1287,24 @@ HANDLERS = {
 }
 
 
+STREAM_HANDLERS = {
+    "batch": do_batch,
+    "spec_batch": do_spec_batch,
+    "login_shells": do_login_shells,
+}
+
+
 def handle(req, cancel_evt):
     rid = req.get("id")
     op = req.get("op")
     try:
         if is_canceled(cancel_evt):
-            if op in ("batch", "spec_batch"):
+            if op in STREAM_HANDLERS:
                 send({"id": rid, "done": True})
             return
-        if op == "batch":
+        if op in STREAM_HANDLERS:
             try:
-                do_batch(rid, req, cancel_evt)
-            except Exception as e:
-                send({"id": rid, "done": True, "err": str(e)})
-            return
-        if op == "spec_batch":
-            try:
-                do_spec_batch(rid, req, cancel_evt)
+                STREAM_HANDLERS[op](rid, req, cancel_evt)
             except Exception as e:
                 send({"id": rid, "done": True, "err": str(e)})
             return
@@ -962,6 +1324,8 @@ def handle(req, cancel_evt):
 
 
 pool = concurrent.futures.ThreadPoolExecutor(max_workers=24)
+sys.stdout.write("FAM-WIRE-PY3 login\n" if LOGIN_ENV is not None else "FAM-WIRE-PY3\n")
+sys.stdout.flush()
 if SPEC_B64:
     try:
         _spec_req = json.loads(base64.b64decode(SPEC_B64).decode("utf-8"))

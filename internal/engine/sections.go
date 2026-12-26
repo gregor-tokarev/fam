@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/gregor-tokarev/fam/internal/config"
 	"github.com/gregor-tokarev/fam/internal/output"
@@ -134,6 +133,9 @@ type shellRun struct {
 
 // verifyRow is the report row of one verify shell.
 func verifyRow(v VerifySpec, shell string, res transport.Result, err error) output.VerifyResult {
+	if v.Event == "reconnect" {
+		shell = "new connection"
+	}
 	vr := output.VerifyResult{Bundle: v.Bundle, Name: v.Name, Event: v.Event, Shell: shell, Code: res.Code}
 	switch {
 	case err != nil:
@@ -151,7 +153,7 @@ func verifyRow(v VerifySpec, shell string, res transport.Result, err error) outp
 
 // runVerify runs one verify script in a new login shell.
 func runVerify(ctx context.Context, env *Env, v VerifySpec, interactive bool) (transport.Result, error) {
-	return env.T.Run(ctx, transport.Cmd{Script: v.Script, LoginShell: true, Interactive: interactive, Timeout: 5 * time.Minute, Label: "verify " + v.Name})
+	return env.T.Run(ctx, transport.Cmd{Script: v.Script, LoginShell: true, Interactive: interactive, Timeout: verifyTimeout, Label: "verify " + v.Name})
 }
 
 // gateUpdates runs, before the apply loop, the verify scripts of each bundle and agent with a
@@ -159,15 +161,26 @@ func runVerify(ctx context.Context, env *Env, v VerifySpec, interactive bool) (t
 // skips the updates of its packages: an update can take minutes (for example a Cargo build). It
 // returns any gating verify results whose both shells passed so verifyMachine can reuse them if
 // the apply loop changes nothing. It returns only a connection error.
-func gateUpdates(ctx context.Context, mr *machineRun) (map[int][2]shellRun, error) {
+//
+// A group without an installed package has nothing to update yet: FAM does not run its scripts.
+// When all checks are satisfied, probably nothing changes, so FAM runs all other scripts here too.
+func gateUpdates(ctx context.Context, mr *machineRun, pre map[Task]checked) (map[int][2]shellRun, error) {
 	pkgs := map[string][]*PackageTask{}
+	installed := map[string]bool{}
+	satisfied := true
 	for _, s := range mr.sects {
 		if s.SkipReason != "" {
 			continue
 		}
 		for _, t := range s.Tasks {
+			if res := pre[t]; res.err != nil || res.c.Status != Satisfied {
+				satisfied = false
+			}
 			if pt, ok := t.(*PackageTask); ok && pt.Updates() {
 				pkgs[pt.Group()] = append(pkgs[pt.Group()], pt)
+				if res := pre[t]; res.err != nil || res.c.Status == Satisfied {
+					installed[pt.Group()] = true
+				}
 			}
 		}
 	}
@@ -175,19 +188,27 @@ func gateUpdates(ctx context.Context, mr *machineRun) (map[int][2]shellRun, erro
 		return nil, nil
 	}
 	type item struct {
-		idx int
-		v   VerifySpec
+		idx  int
+		v    VerifySpec
+		gate bool // decides about the updates of its group
 	}
 	var items []item
 	verified := map[string]bool{}
+	failed := map[string]bool{}
 	for i, v := range mr.verify {
 		if v.Event != "fresh_shell" || !v.Gate || len(pkgs[v.Group]) == 0 {
+			if satisfied && (v.Event == "fresh_shell" || v.Event == "reconnect") {
+				items = append(items, item{idx: i, v: v})
+			}
 			continue
 		}
 		verified[v.Group] = true
-		items = append(items, item{idx: i, v: v})
+		if !installed[v.Group] {
+			failed[v.Group] = true
+			continue
+		}
+		items = append(items, item{idx: i, v: v, gate: true})
 	}
-	failed := map[string]bool{}
 	cached := map[int][2]shellRun{}
 	if len(items) > 0 {
 		mr.p.Count("verifying before updates", len(items))
@@ -207,7 +228,7 @@ func gateUpdates(ctx context.Context, mr *machineRun) (map[int][2]shellRun, erro
 				return nil, pair[1].err
 			}
 			cached[it.idx] = pair
-			if !pair[0].ran || pair[0].row.Status != "passed" || !pair[1].ran || pair[1].row.Status != "passed" {
+			if it.gate && (!pair[0].ran || pair[0].row.Status != "passed" || !pair[1].ran || pair[1].row.Status != "passed") {
 				failed[it.v.Group] = true
 			}
 		}
@@ -227,6 +248,9 @@ func gateUpdates(ctx context.Context, mr *machineRun) (map[int][2]shellRun, erro
 	// Only return cached results for scripts whose both shells passed cleanly.
 	reusable := map[int][2]shellRun{}
 	for idx, pair := range cached {
+		if mr.verify[idx].Event == "reconnect" {
+			pair[1] = pair[0] // It has only one shell.
+		}
 		if pair[0].ran && pair[1].ran && pair[0].err == nil && pair[1].err == nil &&
 			pair[0].row.Status == "passed" && pair[1].row.Status == "passed" {
 			reusable[idx] = pair
@@ -265,13 +289,11 @@ func verifyMachineWithCache(ctx context.Context, mr *machineRun, cached map[int]
 	runnable := 0
 	var toRun []int
 	for i, v := range mr.verify {
-		if v.Event == "fresh_shell" {
+		if v.Event == "fresh_shell" || v.Event == "reconnect" {
 			runnable++
 			if _, ok := cached[i]; !ok {
 				toRun = append(toRun, i)
 			}
-		} else if v.Event == "reconnect" {
-			runnable++
 		}
 	}
 	if len(toRun) > 0 || runnable > len(cached) {
@@ -297,7 +319,9 @@ func verifyMachineWithCache(ctx context.Context, mr *machineRun, cached map[int]
 	// Report the shells in config order, as if they ran one after the other: up to and
 	// including the first shell, in config order, that lost the connection. A shell that did not
 	// start after a connection error has no row.
+	// A reconnect script already has a result when the connection is newer than the last change.
 	var reconnect []VerifySpec
+	var reconnected []output.VerifyResult
 	for i, v := range mr.verify {
 		switch v.Event {
 		case "fresh_shell":
@@ -314,10 +338,17 @@ func verifyMachineWithCache(ctx context.Context, mr *machineRun, cached map[int]
 				addRow(sr.row)
 			}
 		case "reconnect":
-			reconnect = append(reconnect, v)
+			if runs[i][0].ran && runs[i][0].err == nil {
+				reconnected = append(reconnected, runs[i][0].row)
+			} else {
+				reconnect = append(reconnect, v)
+			}
 		case "reboot":
 			r.Verify = append(r.Verify, output.VerifyResult{Bundle: v.Bundle, Name: v.Name, Event: v.Event, Shell: "-", Status: "skipped", Output: "reboot verification is not in FAM version 0"})
 		}
+	}
+	for _, row := range reconnected {
+		addRow(row)
 	}
 	if len(reconnect) > 0 {
 		mr.p.Stage("reconnecting to verify")
@@ -326,8 +357,13 @@ func verifyMachineWithCache(ctx context.Context, mr *machineRun, cached map[int]
 			return
 		}
 		done := runnable - len(reconnect)
-		for _, v := range reconnect {
+		again := runLoginShells(ctx, env, nil, reconnect, false)
+		for i, v := range reconnect {
 			done++
+			if again[i][0].ran && again[i][0].err == nil {
+				addRow(again[i][0].row)
+				continue
+			}
 			mr.p.Task(done, "verify "+v.Name)
 			res, err := run(ctx, v, false)
 			add(v, "new connection", res, err)

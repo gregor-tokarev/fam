@@ -449,6 +449,9 @@ type checked struct {
 	err error
 	// ran is false when FAM did not start the check after a connection error of another check.
 	ran bool
+	// reads is what the check read on the machine. readsKnown is false when FAM cannot compare it.
+	reads      []transport.SpecReq
+	readsKnown bool
 	// before is the result of Updater.Before after a satisfied check, when hasBefore is true.
 	before    string
 	hasBefore bool
@@ -506,7 +509,8 @@ func checkAll(ctx context.Context, env *Env, ts []Task, rp *running, before bool
 					b, berr = u.Before(ctx, env)
 				}()
 			}
-			c, err := check(ctx, env, t)
+			var rec transport.ReadRecorder
+			c, err := check(transport.WithReadRecorder(ctx, &rec), env, t)
 			bwg.Wait()
 			// A detail can be a part of the full output of a script: keep only a copy of the
 			// detail, so that the output does not stay in memory.
@@ -518,6 +522,7 @@ func checkAll(ctx context.Context, env *Env, ts []Task, rp *running, before bool
 				err = &CheckError{Conflict: c.Status == Conflict, Msg: err.Error()}
 			}
 			res := checked{c: c, err: err, ran: true}
+			res.reads, res.readsKnown = rec.Reads()
 			// A lost connection in Before leaves hasBefore false: the update then reads the value
 			// itself, right before it runs.
 			if withBefore && err == nil && c.Status == Satisfied && berr == nil {
@@ -700,7 +705,7 @@ func applyMachine(ctx context.Context, mr *machineRun) {
 	var preVerify map[int][2]shellRun
 	if !mr.update {
 		var err error
-		preVerify, err = gateUpdates(ctx, mr)
+		preVerify, err = gateUpdates(ctx, mr, pre)
 		if err != nil {
 			setError(r, err)
 			return
@@ -741,8 +746,9 @@ func mayChangeShellEnv(t Task) bool {
 // restoreBlocks checks the FAM blocks of the shell startup files again after all other tasks.
 // An installer that runs later in the same apply (for example the Vite+ installer) can append
 // its own lines after a block that must stay at the end of the file. FAM puts the block back,
-// so that the next plan is satisfied. It returns true when a block fails.
-func restoreBlocks(ctx context.Context, env *Env, mr *machineRun, index map[Task]int) bool {
+// so that the next plan is satisfied. failed is true when a block fails, and wrote is true when FAM
+// changed a file.
+func restoreBlocks(ctx context.Context, env *Env, mr *machineRun, index map[Task]int) (failed, wrote bool) {
 	r := mr.res
 	var blocks []Task
 	for _, s := range mr.sects {
@@ -766,16 +772,15 @@ func restoreBlocks(ctx context.Context, env *Env, mr *machineRun, index map[Task
 				r.Tasks[i] = taskResult(t, Failed, "check failed", res.err)
 				r.Counts.Move(prev, string(Failed))
 				setError(r, res.err)
-				return true
+				return true, wrote
 			}
 		}
 		setError(r, connErr)
-		return true
+		return true, wrote
 	}
 	// A block with a satisfied result needs nothing. Each other block checks again right before
 	// FAM writes it, as before. After FAM writes one block, the results of the other blocks can be
 	// old (two startup files can be one file, a link), so each next block checks again.
-	wrote := false
 	for k, t := range blocks {
 		res := results[k]
 		if !wrote && res.err == nil && res.c.Status == Satisfied {
@@ -797,10 +802,10 @@ func restoreBlocks(ctx context.Context, env *Env, mr *machineRun, index map[Task
 			setError(r, err)
 		}
 		if st == Failed || err != nil {
-			return true
+			return true, wrote
 		}
 	}
-	return false
+	return false, wrote
 }
 
 // touch tells how a task may have changed the machine.
@@ -841,6 +846,9 @@ func applyTask(ctx context.Context, env *Env, t Task, pre *checked) (st Status, 
 		} else {
 			before, _ = u.Before(ctx, env)
 		}
+		if u.Updates() {
+			env.markChanging(ctx)
+		}
 		up, err := u.Update(ctx, env, before)
 		if err != nil {
 			return Failed, "update failed", err, touchApply
@@ -864,6 +872,7 @@ func applyTask(ctx context.Context, env *Env, t Task, pre *checked) (st Status, 
 		}
 		return Unchanged, up.Detail, nil, touchUpdate
 	}
+	env.markChanging(ctx)
 	detail, err = t.Apply(ctx, env)
 	if err != nil {
 		return Failed, c.Detail, err, touchApply

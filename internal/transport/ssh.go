@@ -52,7 +52,10 @@ type SSH struct {
 	pooled     bool
 	hasPy3     bool
 	specCache  *specResultCache
+	replay     *replayQueue // guarded by wireMu
 	envChanged bool
+	// connChanged is true when FAM changed the machine after this connection was opened.
+	connChanged bool
 }
 
 // NewSSH returns an SSH transport for one worker.
@@ -368,6 +371,13 @@ func resolveSSHIdentity(parentCtx context.Context, target, configFile string) (i
 			_ = logFile.Close()
 			defer os.Remove(logPath)
 
+			var outBase string
+			var ok2 bool
+			baseDone := make(chan struct{})
+			go func() {
+				defer close(baseDone)
+				outBase, _, ok2 = sshG(ctx, spec, configFile, extra, "")
+			}()
 			cmdExtra := append(append([]string{}, extra...), "-E", logPath, "-vvv", "-T")
 			outCmd, _, ok1 := sshG(ctx, spec, configFile, cmdExtra, "sh -c true")
 			if ok1 {
@@ -376,7 +386,7 @@ func resolveSSHIdentity(parentCtx context.Context, target, configFile string) (i
 				topSetEnv = cmdInfo.setEnv
 			}
 			diagBytes, rerr := os.ReadFile(logPath)
-			outBase, _, ok2 := sshG(ctx, spec, configFile, extra, "")
+			<-baseDone
 			if !ok1 || !ok2 || rerr != nil || hasCommandDependentMatch(string(diagBytes)) {
 				return false
 			}
@@ -732,6 +742,11 @@ func (s *SSH) runWire(ctx context.Context, w WireConn, c Cmd) (Result, error) {
 		s.envChanged = true
 		s.wireMu.Unlock()
 	}
+	tag := resp.Tag
+	if len(c.Stdin) > 0 {
+		tag = ""
+	}
+	recordRead(ctx, SpecReq{Key: SpecKeyExec(c.Sudo, c.Script), Op: "exec", Script: c.Script, Sudo: c.Sudo, TimeoutMS: c.Timeout.Milliseconds()}, tag)
 	res, err := decodeExec(s.Machine, s.Target, resp)
 	s.observe(c, res, err)
 	return res, err
@@ -748,6 +763,7 @@ func (s *SSH) Stat(ctx context.Context, path string, sudo bool) (FileInfo, error
 	if !hit {
 		resp, err = w.Call(ctx, WireReq{Op: "stat", Path: path, Sudo: sudo})
 	}
+	recordRead(ctx, SpecReq{Key: SpecKeyStat(sudo, path), Op: "stat", Path: path, Sudo: sudo}, resp.Tag)
 	if err != nil {
 		s.observe(Cmd{Label: "stat " + path, Sudo: sudo}, Result{Duration: time.Since(start)}, err)
 		return FileInfo{}, err
@@ -782,6 +798,7 @@ func (s *SSH) ReadFileInfo(ctx context.Context, path string, sudo bool) ([]byte,
 	if !hit {
 		resp, err = w.Call(ctx, WireReq{Op: "read", Path: path, Sudo: sudo})
 	}
+	recordRead(ctx, SpecReq{Key: SpecKeyRead(sudo, path), Op: "read", Path: path, Sudo: sudo}, resp.Tag)
 	if err != nil {
 		s.observe(Cmd{Label: "read " + path, Sudo: sudo, Secret: true}, Result{Duration: time.Since(start)}, err)
 		return nil, FileInfo{}, err
@@ -849,6 +866,7 @@ func (s *SSH) SkillCheck(ctx context.Context, dir, marker string) (SkillState, e
 	if !hit {
 		resp, err = w.Call(ctx, WireReq{Op: "skill_check", Dir: dir, Marker: marker})
 	}
+	recordRead(ctx, SpecReq{Key: SpecKeySkill(dir, marker), Op: "skill_check", Dir: dir, Marker: marker}, resp.Tag)
 	if err != nil {
 		s.observe(Cmd{Label: "digest of " + dir}, Result{Duration: time.Since(start)}, err)
 		return SkillState{}, err
@@ -904,6 +922,11 @@ func (s *SSH) BatchPrims(ctx context.Context, ops []PrimOp, onResult func(PrimRe
 		if resp.Prim == nil {
 			return
 		}
+		if resp.EnvChanged {
+			s.wireMu.Lock()
+			s.envChanged = true
+			s.wireMu.Unlock()
+		}
 		pr := *resp.Prim
 		op := byIdx[pr.Index]
 		var opErr error
@@ -912,7 +935,7 @@ func (s *SSH) BatchPrims(ctx context.Context, ops []PrimOp, onResult func(PrimRe
 			opErr = errors.New(pr.Err)
 			code = 1
 		}
-		if !pr.Stale {
+		if !pr.Stale && op.Label != "" {
 			s.observe(Cmd{Label: op.Label, Sudo: op.Sudo, Secret: op.Secret}, Result{Code: code, Duration: time.Duration(pr.DurationMS) * time.Millisecond}, opErr)
 		}
 		onResult(pr)
@@ -955,6 +978,7 @@ func isMuxSessionRefused(diag []byte) bool {
 }
 
 func (s *SSH) runDirect(ctx context.Context, c Cmd) (Result, error) {
+	recordRead(ctx, SpecReq{}, "")
 	// Apply Cmd.Timeout before master establishment so it covers the first SSH connection too.
 	if c.Timeout > 0 {
 		var cancel context.CancelFunc
@@ -983,10 +1007,10 @@ func (s *SSH) runDirect(ctx context.Context, c Cmd) (Result, error) {
 	switch {
 	case c.LoginShell && c.Interactive:
 		args = append(args, "-tt")
-		remote = `exec "$SHELL" -i -c ` + Quote(c.Script)
+		remote = loginCommand(c.Script, true)
 	case c.LoginShell:
 		args = append(args, "-T")
-		remote = c.Script
+		remote = loginCommand(c.Script, false)
 	case c.Sudo:
 		args = append(args, "-T")
 		remote = "sudo -n sh -c " + Quote(c.Script)
@@ -1006,7 +1030,7 @@ func (s *SSH) runDirect(ctx context.Context, c Cmd) (Result, error) {
 		err = cmd.Run()
 		res := Result{Stdout: stdout.Bytes(), Stderr: stderr.Bytes(), Duration: time.Since(start)}
 		if c.Interactive {
-			res.Stdout = bytes.ReplaceAll(res.Stdout, []byte("\r\n"), []byte("\n"))
+			res.Stdout = ttyOutput(res.Stdout)
 		}
 		if err != nil {
 			var ee *exec.ExitError

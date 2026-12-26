@@ -195,13 +195,19 @@ func (t *PackageTask) installed(ctx context.Context, env *Env) (bool, error) {
 	return false, sudoHint(&ExitError{Label: "find " + t.Binary, Code: r.Code, Stderr: r.Err(), Stdout: r.Out()}, t.sudo, "package")
 }
 
-func (t *PackageTask) version(ctx context.Context, env *Env) string {
-	if t.VersionCmd == "" {
-		return ""
-	}
+// versionScript is the version command with the path of the binary, or "".
+func (t *PackageTask) versionScript(env *Env) string {
 	cmd := t.VersionCmd
 	if b := t.bin(env); b != t.Binary && strings.HasPrefix(cmd, t.Binary+" ") {
 		cmd = transport.Quote(b) + cmd[len(t.Binary):]
+	}
+	return cmd
+}
+
+func (t *PackageTask) version(ctx context.Context, env *Env) string {
+	cmd := t.versionScript(env)
+	if cmd == "" {
+		return ""
 	}
 	r, err := env.UserScript(ctx, cmd, t.sudo, "version of "+t.Binary, 2*time.Minute)
 	if err != nil || r.Code != 0 {
@@ -212,12 +218,9 @@ func (t *PackageTask) version(ctx context.Context, env *Env) string {
 
 // versionConn is version, but it returns a connection error instead of an unknown version.
 func (t *PackageTask) versionConn(ctx context.Context, env *Env) (string, error) {
-	if t.VersionCmd == "" {
+	cmd := t.versionScript(env)
+	if cmd == "" {
 		return "", nil
-	}
-	cmd := t.VersionCmd
-	if b := t.bin(env); b != t.Binary && strings.HasPrefix(cmd, t.Binary+" ") {
-		cmd = transport.Quote(b) + cmd[len(t.Binary):]
 	}
 	r, err := env.UserScript(ctx, cmd, t.sudo, "version of "+t.Binary, 2*time.Minute)
 	if transport.IsConnError(err) {

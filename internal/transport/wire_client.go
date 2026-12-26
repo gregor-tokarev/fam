@@ -3,6 +3,7 @@ package transport
 import (
 	"bufio"
 	"bytes"
+	"compress/zlib"
 	"context"
 	_ "embed"
 	"encoding/base64"
@@ -21,7 +22,15 @@ import (
 //go:embed wire_worker.py
 var wireWorkerScript string
 
-var wireWorkerB64 = base64.StdEncoding.EncodeToString([]byte(wireWorkerScript))
+// wireWorkerB64 is the compressed worker. sshd gives the launch command to the login shell as one
+// argument, and Linux allows 128 KiB for it, together with the speculative checks.
+var wireWorkerB64 = sync.OnceValue(func() string {
+	var b bytes.Buffer
+	zw := zlib.NewWriter(&b)
+	_, _ = io.WriteString(zw, wireWorkerScript)
+	_ = zw.Close()
+	return base64.StdEncoding.EncodeToString(b.Bytes())
+})
 
 // WireReq is one JSON request sent to the persistent Python wire worker (directly or via daemon).
 // Fields are scoped by Op:
@@ -31,28 +40,31 @@ var wireWorkerB64 = base64.StdEncoding.EncodeToString([]byte(wireWorkerScript))
 //   - skill_check / skill_write: Dir, Marker, TarB64
 //   - exec: Script, StdinB64, Sudo, TimeoutMS
 //   - batch: Ops
+//   - login_shells: Items, Term
 //   - spec_batch / warm_bootstrap: FactsScript, SecretsRel, FactsSHA, Reqs
 type WireReq struct {
-	ID          uint64    `json:"id"`
-	Op          string    `json:"op"`
-	TargetID    uint64    `json:"target_id,omitempty"`
-	Path        string    `json:"path,omitempty"`
-	Target      string    `json:"target,omitempty"`
-	Dir         string    `json:"dir,omitempty"`
-	Marker      string    `json:"marker,omitempty"`
-	Script      string    `json:"script,omitempty"`
-	StdinB64    string    `json:"stdin_b64,omitempty"`
-	DataB64     string    `json:"data_b64,omitempty"`
-	TarB64      string    `json:"tar_b64,omitempty"`
-	Mode        *uint32   `json:"mode,omitempty"`
-	Sudo        bool      `json:"sudo,omitempty"`
-	Verify      bool      `json:"verify,omitempty"`
-	TimeoutMS   int64     `json:"timeout_ms,omitempty"`
-	Ops         []PrimOp  `json:"ops,omitempty"`
-	FactsSHA    string    `json:"facts_sha,omitempty"`
-	FactsScript string    `json:"facts_script,omitempty"`
-	SecretsRel  string    `json:"secrets_rel,omitempty"`
-	Reqs        []SpecReq `json:"reqs,omitempty"`
+	ID          uint64      `json:"id"`
+	Op          string      `json:"op"`
+	TargetID    uint64      `json:"target_id,omitempty"`
+	Path        string      `json:"path,omitempty"`
+	Target      string      `json:"target,omitempty"`
+	Dir         string      `json:"dir,omitempty"`
+	Marker      string      `json:"marker,omitempty"`
+	Script      string      `json:"script,omitempty"`
+	StdinB64    string      `json:"stdin_b64,omitempty"`
+	DataB64     string      `json:"data_b64,omitempty"`
+	TarB64      string      `json:"tar_b64,omitempty"`
+	Mode        *uint32     `json:"mode,omitempty"`
+	Sudo        bool        `json:"sudo,omitempty"`
+	Verify      bool        `json:"verify,omitempty"`
+	TimeoutMS   int64       `json:"timeout_ms,omitempty"`
+	Ops         []PrimOp    `json:"ops,omitempty"`
+	FactsSHA    string      `json:"facts_sha,omitempty"`
+	FactsScript string      `json:"facts_script,omitempty"`
+	SecretsRel  string      `json:"secrets_rel,omitempty"`
+	Reqs        []SpecReq   `json:"reqs,omitempty"`
+	Items       []LoginItem `json:"items,omitempty"`
+	Term        string      `json:"term,omitempty"`
 }
 
 // WireResp is one decoded JSON response from the persistent Python wire worker.
@@ -80,6 +92,7 @@ type WireResp struct {
 	SpecResp    *WireResp           `json:"spec_resp,omitempty"`
 	SpecHit     bool                `json:"spec_hit,omitempty"`
 	SpecResults map[string]WireResp `json:"spec_results,omitempty"`
+	Tag         string              `json:"tag,omitempty"`
 	Stale       bool                `json:"stale,omitempty"`
 	Done        bool                `json:"done,omitempty"`
 }
@@ -90,6 +103,9 @@ type WireResp struct {
 type WireConn interface {
 	Call(ctx context.Context, req WireReq) (WireResp, error)
 	CallStream(ctx context.Context, req WireReq, onResp func(WireResp)) error
+	// LoginShells reports whether the worker has the environment that sshd gave to the login
+	// shell. It can then start new login shells, and load changed startup files itself.
+	LoginShells() bool
 	Close() error
 }
 
@@ -98,6 +114,8 @@ type SessionPool interface {
 	WarmBootstrap(ctx context.Context, machine, target, sshConfig, expectedKey, factsScript, secretsRel, expectedSHA string, reqs []SpecReq) (BootstrapResult, WireConn, io.Closer, error)
 	Refresh(ctx context.Context, machine, target, sshConfig, sessionKey, controlSock string) (WireConn, string, bool, error)
 	Reconnect(ctx context.Context, machine, target, sshConfig, sessionKey, controlSock string) error
+	// MarkChanged tells that FAM changes the machine after this connection was opened.
+	MarkChanged(ctx context.Context, sessionKey, controlSock string)
 }
 
 // decodeFileInfo converts a WireResp from stat/write(verify) into FileInfo.
@@ -143,6 +161,7 @@ type pendingCall struct {
 }
 
 type sshWire struct {
+	login   bool
 	machine string
 	target  string
 	cmd     *exec.Cmd
@@ -178,7 +197,7 @@ func (b *lockedBuffer) String() string {
 
 func wireLaunchSnippet() string {
 	return "if command -v python3 >/dev/null 2>&1; then\n" +
-		fmt.Sprintf("  python3 -B -u -c \"import base64,sys; sys.exit(99) if sys.version_info<(3,6) else (sys.stdout.write('FAM-WIRE-PY3\\n'), sys.stdout.flush(), exec(base64.b64decode('%s')))\" || echo FAM-WIRE-NONE\n", wireWorkerB64) +
+		fmt.Sprintf("  python3 -B -u -c \"import base64,sys,zlib; sys.exit(99) if sys.version_info<(3,6) else exec(zlib.decompress(base64.b64decode('%s')))\" || echo FAM-WIRE-NONE\n", wireWorkerB64()) +
 		"else\n  echo FAM-WIRE-NONE\nfi\n"
 }
 
@@ -188,6 +207,7 @@ type startedSSH struct {
 	br     *bufio.Reader
 	errBuf *lockedBuffer
 	done   chan struct{}
+	login  bool // the worker can start login shells
 }
 
 // startSSHProcess spawns `ssh <args> -T <target> -- sh -c <script>` and wires context cancellation
@@ -197,7 +217,9 @@ func (s *SSH) startSSHProcess(ctx context.Context, script string) (*startedSSH, 
 	if err != nil {
 		return nil, err
 	}
-	args = append(args, "-T", target, "--", "sh -c "+Quote(script))
+	// "; true" keeps the login shell alive as the parent of the worker: a shell replaces itself with
+	// its last command. The worker reads the environment that sshd gave to it from /proc.
+	args = append(args, "-T", target, "--", "sh -c "+Quote("export FAM_LOGIN_PID=$PPID\n"+script)+"; true")
 	cmd := exec.Command("ssh", args...)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -236,6 +258,7 @@ func (s *SSH) startSSHProcess(ctx context.Context, script string) (*startedSSH, 
 
 func newSSHWire(machine, target string, proc *startedSSH) *sshWire {
 	return &sshWire{
+		login:   proc.login,
 		machine: machine,
 		target:  target,
 		cmd:     proc.cmd,
@@ -455,6 +478,9 @@ func (w *sshWire) CallStream(ctx context.Context, req WireReq, onResp func(WireR
 		}
 	}
 }
+
+// LoginShells implements WireConn.
+func (w *sshWire) LoginShells() bool { return w.login }
 
 func (w *sshWire) beginClose() {
 	w.mu.Lock()
