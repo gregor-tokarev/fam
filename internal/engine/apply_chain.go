@@ -145,6 +145,10 @@ func (l *applyLoop) runChain(ctx context.Context, t Task) {
 	})
 	for i, co := range ops {
 		pr, ran := results[i]
+		if ran && pr.Err != "" && co.kind != chainPrim {
+			// The worker could not run the operation: these tasks run alone.
+			pr.Stale = true
+		}
 		if ran && !pr.Stale {
 			for _, x := range co.tasks {
 				l.chained[x] = chained{kind: co.kind, first: l.first[x], steps: co.op.Steps, result: pr}

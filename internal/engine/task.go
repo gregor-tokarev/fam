@@ -65,9 +65,8 @@ func writePrimPlan(p string, data []byte, mode os.FileMode, sudo, secret bool, i
 	}
 }
 
-// keepsMode makes the write valid only while the file still has the mode of fi, which the write
-// keeps.
-func (p *PrimPlan) keepsMode(fi transport.FileInfo) {
+// ifMode makes the write valid only while the file still has the mode of fi.
+func (p *PrimPlan) ifMode(fi transport.FileInfo) {
 	m := uint32(fi.Mode.Perm())
 	p.Op.IfMode = &m
 }

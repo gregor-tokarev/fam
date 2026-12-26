@@ -162,11 +162,9 @@ func runVerify(ctx context.Context, env *Env, v VerifySpec, interactive bool) (t
 // returns any gating verify results whose both shells passed so verifyMachine can reuse them if
 // the apply loop changes nothing. It returns only a connection error.
 //
-// A group without an installed package has nothing to update yet: FAM does not run its scripts.
 // When all checks are satisfied, probably nothing changes, so FAM runs all other scripts here too.
 func gateUpdates(ctx context.Context, mr *machineRun, pre map[Task]checked) (map[int][2]shellRun, error) {
 	pkgs := map[string][]*PackageTask{}
-	installed := map[string]bool{}
 	satisfied := true
 	for _, s := range mr.sects {
 		if s.SkipReason != "" {
@@ -178,9 +176,6 @@ func gateUpdates(ctx context.Context, mr *machineRun, pre map[Task]checked) (map
 			}
 			if pt, ok := t.(*PackageTask); ok && pt.Updates() {
 				pkgs[pt.Group()] = append(pkgs[pt.Group()], pt)
-				if res := pre[t]; res.err != nil || res.c.Status == Satisfied {
-					installed[pt.Group()] = true
-				}
 			}
 		}
 	}
@@ -203,10 +198,6 @@ func gateUpdates(ctx context.Context, mr *machineRun, pre map[Task]checked) (map
 			continue
 		}
 		verified[v.Group] = true
-		if !installed[v.Group] {
-			failed[v.Group] = true
-			continue
-		}
 		items = append(items, item{idx: i, v: v, gate: true})
 	}
 	cached := map[int][2]shellRun{}

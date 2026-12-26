@@ -506,7 +506,7 @@ func (t *MergeTask) Check(ctx context.Context, env *Env) (Check, error) {
 		if rem, cerr := t.checkBytes(p, out); cerr == nil && len(rem) == 0 {
 			plan = writePrimPlan(p, out, mode, t.sudo, false, !fi.Exists, fi.SHA256, "merge")
 			if fi.Exists {
-				plan.keepsMode(fi)
+				plan.ifMode(fi)
 			}
 		}
 	}

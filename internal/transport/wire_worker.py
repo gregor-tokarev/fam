@@ -111,6 +111,17 @@ CONN_WATCH_PATHS = SESSION_WATCH_PATHS + [
 ]
 
 
+def _snapshot_conn():
+    # With the files in the folders: an edit in place does not change the folder.
+    paths = list(CONN_WATCH_PATHS)
+    for d in CONN_WATCH_PATHS:
+        try:
+            paths += [os.path.join(d, n) for n in sorted(os.listdir(d))]
+        except OSError:
+            pass
+    return paths, _snapshot_files(paths)
+
+
 def _snapshot_files(watch):
     # Record both lstat (symlink itself) and stat (resolved target) so edits through a symlinked
     # startup file (e.g. ~/.bashrc -> ~/dotfiles/bashrc) invalidate warm sessions immediately.
@@ -132,7 +143,7 @@ def _snapshot_files(watch):
 
 ENV_SNAPSHOT = _snapshot_files(ENV_WATCH_PATHS)
 SESSION_SNAPSHOT = _snapshot_files(SESSION_WATCH_PATHS)
-CONN_SNAPSHOT = _snapshot_files(CONN_WATCH_PATHS)
+CONN_SNAPSHOT = _snapshot_conn()
 
 
 def _read_login_env():
@@ -556,6 +567,10 @@ def run_login_tty(command, term, timeout_ms=0, rid=None, cancel_evt=None):
         if is_canceled(cancel_evt):
             kill_proc(p)
         while True:
+            if deadline is not None and time.monotonic() > deadline:
+                timed_out = True
+                kill_proc(p)
+                break
             # Read the exit status first: output from before the exit is then still in the buffer.
             ended = p.poll() is not None
             ready, _, _ = select.select([master], [], [], 0 if ended else 0.05)
@@ -569,10 +584,6 @@ def run_login_tty(command, term, timeout_ms=0, rid=None, cancel_evt=None):
                     continue
                 break
             if ended:
-                break
-            if deadline is not None and time.monotonic() > deadline:
-                timed_out = True
-                kill_proc(p)
                 break
         # The terminal can close a moment before the shell ends.
         try:
@@ -1064,6 +1075,17 @@ def do_exec(req, rid=None, cancel_evt=None):
         "duration_ms": dur_ms,
         "timed_out": timed_out,
     }
+    # Load a changed environment now: when that fails, the client starts a new session before the
+    # next command.
+    refresh_env()
+    if env_stale():
+        res["env_changed"] = True
+    return res
+
+
+def do_write_op(req, rid, cancel_evt):
+    res = do_write(req, rid=rid, cancel_evt=cancel_evt)
+    refresh_env()
     if env_stale():
         res["env_changed"] = True
     return res
@@ -1083,7 +1105,7 @@ def do_login_shells(rid, req, cancel_evt):
     if LOGIN_ENV is None or env_stale():
         send({"id": rid, "done": True, "stale": True})
         return
-    conn_same = _snapshot_files(CONN_WATCH_PATHS) == CONN_SNAPSHOT
+    conn_same = _snapshot_conn() == CONN_SNAPSHOT
 
     def run_item(it):
         timeout_ms = int(it.get("timeout_ms", 0))
@@ -1213,14 +1235,18 @@ def do_seq(op, rid, cancel_evt):
     for st in op.get("steps") or []:
         if is_canceled(cancel_evt):
             return {"steps": out, "stop": True}
-        if st.get("op") == "stat":
-            res = do_stat(st, rid=rid, cancel_evt=cancel_evt)
-            code = -1 if res.get("err") else (0 if res.get("exists") else 3)
-        else:
-            res = do_exec(st, rid=rid, cancel_evt=cancel_evt)
-            code = -1 if res.get("err") or res.get("timed_out") else res["code"]
+        try:
+            if st.get("op") == "stat":
+                res = do_stat(st, rid=rid, cancel_evt=cancel_evt)
+                code = 0 if res.get("exists") else 3
+            else:
+                res = do_exec(st, rid=rid, cancel_evt=cancel_evt)
+                code = -1 if res.get("timed_out") else res["code"]
+        except Exception as e:
+            res = {"err": str(e)}
         out.append(res)
-        if res.get("env_changed"):
+        # Go reads code 255 as a lost connection, and checks again.
+        if res.get("err") or res.get("env_changed") or code == 255:
             return {"steps": out, "stop": True}
         if code in (st.get("end") or []):
             break
@@ -1231,17 +1257,18 @@ def do_seq(op, rid, cancel_evt):
 
 def do_same(op, rid, cancel_evt):
     # Reads again what the checks of satisfied tasks read. "stale" when a result is different.
-    want = {r["key"]: r["tag"] for r in op.get("reqs") or []}
+    reqs = op.get("reqs") or []
     got = {}
-    _run_spec_reqs(op.get("reqs") or [], rid, cancel_evt, lambda skey, res: got.__setitem__(skey, res.get("tag")))
-    return {} if got == want else {"stale": True}
+    _run_spec_reqs(list({r["key"]: r for r in reqs}.values()), rid, cancel_evt, lambda skey, res: got.__setitem__(skey, res.get("tag")))
+    return {} if all(got.get(r["key"]) == r["tag"] for r in reqs) else {"stale": True}
 
 
 def do_batch(rid, req, cancel_evt):
     # Sequential execution of Go-planned operations: dumb primitives (write, symlink,
     # skill_write), the commands of a task (seq), and the reads of satisfied tasks (same).
     # Stops at the first error or CAS mismatch ("stale") so Go owns all conflict/error rules.
-    for op in req.get("ops") or []:
+    ops = req.get("ops") or []
+    for n, op in enumerate(ops):
         if is_canceled(cancel_evt):
             break
         idx = op.get("index", 0)
@@ -1255,6 +1282,9 @@ def do_batch(rid, req, cancel_evt):
         except Exception as e:
             res = {"err": str(e)}
         res["index"] = idx
+        # Load a changed environment before the next command, not after each write.
+        if n + 1 == len(ops) or ops[n + 1].get("op") in ("seq", "same"):
+            refresh_env()
         stale_env = env_stale()
         send({"id": rid, "prim": res, "env_changed": stale_env})
         # A write can end without an error and still not have the wanted state.
@@ -1274,13 +1304,14 @@ SPEC_HANDLERS = {
 
 # Allowed only inside a batch.
 BATCH_HANDLERS = {
+    "write": lambda req, rid, ev: do_write(req, rid=rid, cancel_evt=ev),
     "seq": do_seq,
     "same": do_same,
 }
 
 HANDLERS = {
     **SPEC_HANDLERS,
-    "write": lambda req, rid, ev: do_write(req, rid=rid, cancel_evt=ev),
+    "write": do_write_op,
     "symlink": lambda req, rid, ev: do_symlink(req, rid=rid, cancel_evt=ev),
     "skill_write": lambda req, rid, ev: do_skill_write(req, cancel_evt=ev),
     "warm_bootstrap": lambda req, rid, ev: do_warm_bootstrap(rid, req, ev),

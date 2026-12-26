@@ -845,6 +845,11 @@ func (s *SSH) WriteFile(ctx context.Context, path string, data []byte, mode os.F
 		s.observe(Cmd{Label: "write " + path, Sudo: sudo, Stdin: data}, Result{Duration: time.Since(start)}, err)
 		return err
 	}
+	if resp.EnvChanged {
+		s.wireMu.Lock()
+		s.envChanged = true
+		s.wireMu.Unlock()
+	}
 	dur := time.Duration(resp.DurationMS) * time.Millisecond
 	if resp.Err != "" {
 		err = errors.New(resp.Err)
@@ -1190,6 +1195,7 @@ func (s *SSH) reconnectLocked(ctx context.Context) error {
 		s.controlSock = ""
 		s.masterPinned = false
 		s.masterDead = false
+		s.connChanged = false // The next connection is new.
 		// Keep s.hasPy3 and s.pinnedKey intact so a subsequent RefreshSession or direct command
 		// validates the pinned identity and restores the pooled worker on the same host.
 		s.wireMu.Unlock()
