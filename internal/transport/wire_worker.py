@@ -465,7 +465,9 @@ def _closed_stdin():
 
 
 # Makes the terminal on stdin the controlling terminal, then becomes the shell. Python ignores
-# SIGPIPE and SIGXFSZ and can add LC_CTYPE: undo that, so that the shell starts as under sshd.
+# SIGPIPE and SIGXFSZ, and can add the variables of PYTHON_ADDS to its environment: undo that, so
+# that the shell starts as under sshd.
+PYTHON_ADDS = (b"LC_CTYPE", b"__CF_USER_TEXT_ENCODING")
 TTY_HELPER_PY = """
 import fcntl, os, signal, sys, termios
 fcntl.ioctl(0, termios.TIOCSCTTY, 0)
@@ -473,8 +475,8 @@ for n in ("SIGPIPE", "SIGXFSZ"):
     if hasattr(signal, n):
         signal.signal(getattr(signal, n), signal.SIG_DFL)
 env = dict(os.environb)
-if sys.argv[1] != "1":
-    env.pop(b"LC_CTYPE", None)
+for n in sys.argv[1].split():
+    env.pop(os.fsencode(n), None)
 a = [os.fsencode(x) for x in sys.argv[2:]]
 os.execve(a[0], [os.path.basename(a[0]), b"-c", a[1]], env)
 """
@@ -544,8 +546,8 @@ def run_login_tty(command, term, timeout_ms=0, rid=None, cancel_evt=None):
         if setsid:
             argv = [setsid, "-c", LOGIN_SHELL, "-c", command]
         else:
-            keep = b"1" if b"LC_CTYPE" in env else b"0"
-            argv = [sys.executable, "-I", "-S", "-c", TTY_HELPER_PY, keep, LOGIN_SHELL, command]
+            drop = b" ".join(n for n in PYTHON_ADDS if n not in env)
+            argv = [sys.executable, "-I", "-S", "-c", TTY_HELPER_PY, drop, LOGIN_SHELL, command]
         p = subprocess.Popen(
             argv,
             stdin=slave,
