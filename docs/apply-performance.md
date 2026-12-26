@@ -77,11 +77,17 @@ An apply over SSH was still mostly network wait: each verify shell was one SSH s
 - **No new session for a changed environment.** The worker reads the environment of a new login shell when a startup file changed. Only a change of `/etc/environment`, `~/.ssh/environment`, or `~/.pam_environment` starts a new session.
 - **No new connection when nothing changed.** A `reconnect` script uses the current connection when FAM changed nothing after it was opened, and the files for login, groups, limits, and sshd are the same.
 
-`go run ./bench`, 3 local workers, 60 ms round trip. "Fleet" is a project with 8 bundles more (64 tasks, 30 verify scripts) and no `reconnect` script. Its install commands take no time.
+`go run ./bench`, 3 local workers, 60 ms round trip. "Fleet" is a project with 8 more bundles (64 more tasks, 30 verify scripts in total) and no `reconnect` script. Its install commands take no time.
 
 | Command | 0.23.5 | Now | Change |
 |---|---:|---:|---:|
-@@TABLE@@
+| `fam apply`, fleet, new machines | 12.77 s | 0.94 s | -92.6 % |
+| `fam apply`, fleet, nothing to change | 2.13 s | 0.38 s | -82.1 % |
+| `fam apply --update`, fleet | 3.86 s | 0.76 s | -80.4 % |
+| `fam apply`, nothing to change | 1.40 s | 0.22 s | -84.4 % |
+| `fam verify` | 1.10 s | 0.18 s | -83.4 % |
+| `fam apply`, new machines | 3.59 s | 1.12 s | -68.8 % |
+| `fam apply --update` | 1.48 s | 1.05 s | -28.7 % |
 
 The two rows with the smallest change have a `reconnect` script after a change. It needs a new SSH connection, and the handshake alone takes approximately 9 round trips (0.6 s).
 
