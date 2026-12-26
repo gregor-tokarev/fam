@@ -241,6 +241,16 @@ func (t *SkillTask) skillName() string   { return t.loader.name }
 func (t *SkillTask) skillDir() string    { return t.loader.dir }
 func (t *SkillTask) skillOrigin() string { return t.loader.origin }
 
+// loaded reports whether the skill source is ready, without waiting.
+func (t *SkillTask) loaded() bool {
+	select {
+	case <-t.loader.done:
+		return true
+	default:
+		return false
+	}
+}
+
 func (t *SkillTask) resolve(ctx context.Context) (*SkillSource, error) {
 	src, err := t.loader.wait(ctx)
 	if err != nil {

@@ -201,6 +201,11 @@ func wireLaunchSnippet() string {
 		"else\n  echo FAM-WIRE-NONE\nfi\n"
 }
 
+// loginEnvSnippet tells the worker where the environment of the login shell is: in /proc, or,
+// without /proc (macOS), the variables that a command of the login shell has.
+const loginEnvSnippet = "export FAM_LOGIN_PID=$PPID\n" +
+	"[ -d /proc/$PPID ] || { FAM_SH_ENV=$(env | base64 | tr -d '\\n'); export FAM_SH_ENV; }\n"
+
 type startedSSH struct {
 	cmd    *exec.Cmd
 	stdin  io.WriteCloser
@@ -219,7 +224,7 @@ func (s *SSH) startSSHProcess(ctx context.Context, script string) (*startedSSH, 
 	}
 	// "; true" keeps the login shell alive as the parent of the worker: a shell replaces itself with
 	// its last command. The worker reads the environment that sshd gave to it from /proc.
-	args = append(args, "-T", target, "--", "sh -c "+Quote("export FAM_LOGIN_PID=$PPID\n"+script)+"; true")
+	args = append(args, "-T", target, "--", "sh -c "+Quote(loginEnvSnippet+script)+"; true")
 	cmd := exec.Command("ssh", args...)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {

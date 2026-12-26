@@ -163,7 +163,9 @@ func runVerify(ctx context.Context, env *Env, v VerifySpec, interactive bool) (t
 // the apply loop changes nothing. It returns only a connection error.
 //
 // When all checks are satisfied, probably nothing changes, so FAM runs all other scripts here too.
-func gateUpdates(ctx context.Context, mr *machineRun, pre map[Task]checked) (map[int][2]shellRun, error) {
+//
+// early returns the results of startVerify, when FAM started it before all checks ended.
+func gateUpdates(ctx context.Context, mr *machineRun, pre map[Task]checked, early func() map[int][2]shellRun) (map[int][2]shellRun, error) {
 	pkgs := map[string][]*PackageTask{}
 	satisfied := true
 	for _, s := range mr.sects {
@@ -179,7 +181,7 @@ func gateUpdates(ctx context.Context, mr *machineRun, pre map[Task]checked) (map
 			}
 		}
 	}
-	if len(pkgs) == 0 {
+	if len(pkgs) == 0 && early == nil {
 		return nil, nil
 	}
 	type item struct {
@@ -207,9 +209,17 @@ func gateUpdates(ctx context.Context, mr *machineRun, pre map[Task]checked) (map
 		for j, it := range items {
 			specs[j] = it.v
 		}
-		pairs := runVerifyPairs(ctx, mr.env, mr.p, specs, func(sr shellRun) bool {
-			return sr.row.Status == "passed"
-		})
+		var pairs [][2]shellRun
+		if early != nil {
+			runs := early()
+			for _, it := range items {
+				pairs = append(pairs, runs[it.idx])
+			}
+		} else {
+			pairs = runVerifyPairs(ctx, mr.env, mr.p, specs, func(sr shellRun) bool {
+				return sr.row.Status == "passed"
+			})
+		}
 		for j, pair := range pairs {
 			it := items[j]
 			if transport.IsConnError(pair[0].err) {
@@ -238,12 +248,8 @@ func gateUpdates(ctx context.Context, mr *machineRun, pre map[Task]checked) (map
 	}
 	// Only return cached results for scripts whose both shells passed cleanly.
 	reusable := map[int][2]shellRun{}
-	for idx, pair := range cached {
-		if mr.verify[idx].Event == "reconnect" {
-			pair[1] = pair[0] // It has only one shell.
-		}
-		if pair[0].ran && pair[1].ran && pair[0].err == nil && pair[1].err == nil &&
-			pair[0].row.Status == "passed" && pair[1].row.Status == "passed" {
+	for idx, pair := range finishedPairs(mr, cached) {
+		if pair[0].row.Status == "passed" && pair[1].row.Status == "passed" {
 			reusable[idx] = pair
 		}
 	}
@@ -252,11 +258,6 @@ func gateUpdates(ctx context.Context, mr *machineRun, pre map[Task]checked) (map
 
 // verifyShells are the two shells of each fresh_shell script.
 var verifyShells = [2]string{"noninteractive", "interactive"}
-
-// verifyMachine runs the verify scripts in new shells.
-func verifyMachine(ctx context.Context, mr *machineRun) {
-	verifyMachineWithCache(ctx, mr, nil)
-}
 
 // verifyMachineWithCache runs the verify scripts in new shells, reusing cached fresh_shell results
 // from gateUpdates when no task mutated the machine.
@@ -348,7 +349,7 @@ func verifyMachineWithCache(ctx context.Context, mr *machineRun, cached map[int]
 			return
 		}
 		done := runnable - len(reconnect)
-		again := runLoginShells(ctx, env, nil, reconnect, false)
+		again := runLoginShells(ctx, env, nil, reconnect)
 		for i, v := range reconnect {
 			done++
 			if again[i][0].ran && again[i][0].err == nil {

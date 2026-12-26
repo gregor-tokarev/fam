@@ -404,6 +404,10 @@ func runMachine(ctx context.Context, opts Options, mr *machineRun, cockpitFacts 
 	case ModeApply:
 		applyMachine(ctx, mr)
 	case ModeVerify:
+		// A script does not need the skill sources, so FAM does not wait for GitHub first.
+		mr.p.Count("verifying", len(mr.verify))
+		wait, stop := startVerify(ctx, mr, mr.p)
+		defer stop()
 		if err := resolveAllSkills(ctx, mr.sects); err != nil {
 			mr.res.ErrorKind = "config"
 			setError(mr.res, err)
@@ -413,7 +417,7 @@ func runMachine(ctx context.Context, opts Options, mr *machineRun, cockpitFacts 
 		for _, s := range mr.sects {
 			recordSkippedSection(mr.res, s)
 		}
-		verifyMachine(ctx, mr)
+		verifyMachineWithCache(ctx, mr, finishedPairs(mr, wait()))
 	}
 }
 
@@ -475,9 +479,6 @@ func maxCheckConcurrency(t transport.Transport) int {
 }
 
 func checkAll(ctx context.Context, env *Env, ts []Task, rp *running, before bool) (out []checked, connErr error) {
-	if sbs, ok := env.T.(transport.SpecBootstrapper); ok {
-		defer sbs.ClearSpecCache()
-	}
 	out = make([]checked, len(ts))
 	prevCache := env.mgrCache
 	env.mgrCache = newManagerCache(ts)
@@ -610,8 +611,16 @@ func recordSkippedSection(r *output.MachineResult, s Section) bool {
 	return true
 }
 
+// clearSpecCache ends the use of the check results that came with the first connection.
+func clearSpecCache(env *Env) {
+	if sbs, ok := env.T.(transport.SpecBootstrapper); ok {
+		sbs.ClearSpecCache()
+	}
+}
+
 // 4. Plan: run every check. The checks run at the same time.
 func planMachine(ctx context.Context, mr *machineRun) {
+	defer clearSpecCache(mr.env)
 	r := mr.res
 	r.Status = "ok"
 	mr.p.Count("checking", countTasks(mr.sects, true))
@@ -669,7 +678,37 @@ func applyMachine(ctx context.Context, mr *machineRun) {
 	for _, s := range mr.sects {
 		all = append(all, s.Tasks...)
 	}
-	results, connErr := checkAll(ctx, env, all, newRunning(mr.p), false)
+	// The check of a remote skill waits for GitHub. When all other checks are satisfied, probably
+	// nothing changes, and FAM starts the verify scripts before GitHub answers. gateUpdates keeps
+	// their results only while nothing changes.
+	var ready, waiting []Task
+	for _, t := range all {
+		if st, ok := t.(*SkillTask); ok && !st.loaded() {
+			waiting = append(waiting, t)
+		} else {
+			ready = append(ready, t)
+		}
+	}
+	checks := make(map[Task]checked, len(all))
+	results, connErr := checkAll(ctx, env, ready, newRunning(mr.p), false)
+	satisfied := connErr == nil
+	for i, t := range ready {
+		checks[t] = results[i]
+		satisfied = satisfied && results[i].err == nil && results[i].c.Status == Satisfied
+	}
+	var early func() map[int][2]shellRun
+	stopEarly := func() {}
+	if len(waiting) > 0 && connErr == nil {
+		if satisfied && !mr.update {
+			early, stopEarly = startVerify(ctx, mr, nil)
+			defer stopEarly()
+		}
+		results, connErr = checkAll(ctx, env, waiting, newRunning(mr.p), false)
+		for i, t := range waiting {
+			checks[t] = results[i]
+		}
+	}
+	clearSpecCache(env)
 	if err := resolveAllSkills(ctx, mr.sects); err != nil {
 		r.ErrorKind = "config"
 		setError(r, err)
@@ -678,8 +717,8 @@ func applyMachine(ctx context.Context, mr *machineRun) {
 	// pre holds the result of this check for each task. The apply loop uses it while no task
 	// before has changed the machine, so that a task that needs nothing costs one check, not two.
 	pre := make(map[Task]checked, len(all))
-	for i, t := range all {
-		res := results[i]
+	for _, t := range all {
+		res := checks[t]
 		if !res.ran {
 			setError(r, connErr)
 			return
@@ -705,7 +744,8 @@ func applyMachine(ctx context.Context, mr *machineRun) {
 	var preVerify map[int][2]shellRun
 	if !mr.update {
 		var err error
-		preVerify, err = gateUpdates(ctx, mr, pre)
+		preVerify, err = gateUpdates(ctx, mr, pre, early)
+		stopEarly() // No script runs while FAM changes the machine.
 		if err != nil {
 			setError(r, err)
 			return
