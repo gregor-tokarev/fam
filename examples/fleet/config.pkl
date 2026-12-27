@@ -9,7 +9,6 @@ bundles {
   import("bundles/go.pkl")
   import("bundles/vite-plus.pkl")
   import("bundles/bun.pkl")
-  import("bundles/opencode.pkl")
   import("bundles/typescript.pkl")
   import("bundles/agent-skills.pkl")
   // Node.js comes from Vite+, so the JavaScript CLIs are global packages of Vite+.

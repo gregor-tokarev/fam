@@ -22,6 +22,13 @@ import (
 // Antigravity CLI: https://antigravity.google/product/antigravity-cli — installer into
 // ~/.local/bin/agy, which updates itself, and `agy update`. Homebrew: `brew upgrade --cask
 // antigravity-cli`. The installer gives only the latest version, so FAM cannot pin one.
+//
+// Gemini CLI: https://github.com/google-gemini/gemini-cli — `npm install -g @google/gemini-cli`
+// (Node.js 20 or later), the same command with a version updates or pins it. Homebrew:
+// `brew upgrade gemini-cli`.
+//
+// OpenCode: https://opencode.ai/docs/ — installer into ~/.opencode/bin, `--version <version>` pins
+// it. `opencode upgrade [version]` finds the install method itself (installer, npm, Homebrew, …).
 type agentDef struct {
 	binary     string
 	settings   string
@@ -29,6 +36,12 @@ type agentDef struct {
 	install    func(version string) string
 	update     func(version string) string
 	versionCmd string
+	// path is a PATH entry for an agent that does not install into ~/.local/bin.
+	path string
+	// afterBundles is true when the agent needs a program that a bundle can install (Node.js).
+	afterBundles bool
+	// settingsBase are settings that the agent always needs. The user settings win.
+	settingsBase func() *omap
 	// pinSettings are settings that keep a pinned version (no automatic update).
 	pinSettings func() *omap
 	// noPin is true when the official installer gives only the latest version.
@@ -169,14 +182,93 @@ fi`
 			{path: "~/.gemini/config/skills", target: "~/" + agentsSkills},
 		},
 	},
+	"gemini": {
+		binary:       "gemini",
+		settings:     "~/.gemini/settings.json",
+		format:       "json",
+		afterBundles: true,
+		install:      geminiInstall,
+		update: func(v string) string {
+			if v != "" {
+				return geminiInstall(v)
+			}
+			return installMethod("gemini") + `
+case "$m" in
+  formula) brew upgrade "$formula" ;;
+  *) ` + geminiInstall("") + ` ;;
+esac`
+		},
+		versionCmd: "gemini --version",
+		// Gemini CLI reads only GEMINI.md by default, and it writes its memories to the first name.
+		// With AGENTS.md as the second name, it reads the link that the Antigravity CLI also uses,
+		// and it never writes to the instructions of the fleet.
+		settingsBase: func() *omap {
+			context := newOmap()
+			context.set("fileName", []any{"GEMINI.md", "AGENTS.md"})
+			m := newOmap()
+			m.set("context", context)
+			return m
+		},
+		pinSettings: func() *omap {
+			general := newOmap()
+			general.set("enableAutoUpdate", false)
+			m := newOmap()
+			m.set("general", general)
+			return m
+		},
+		// Gemini CLI reads ~/.agents/skills.
+		links: []agentLink{{path: "~/.gemini/AGENTS.md", target: "~/.agents/AGENTS.md"}},
+	},
+	"opencode": {
+		binary:   "opencode",
+		settings: "~/.config/opencode/opencode.json",
+		format:   "json",
+		path:     "~/.opencode/bin",
+		install: func(v string) string {
+			args := " --no-modify-path"
+			if v != "" {
+				args += " --version " + transport.Quote(v)
+			}
+			return download("https://opencode.ai/v2/install", "bash", args)
+		},
+		// installMethod only tells FAM which package manager the update uses.
+		update: func(v string) string {
+			if v != "" {
+				v = " " + transport.Quote(v)
+			}
+			return installMethod("opencode") + "\nopencode upgrade" + v
+		},
+		versionCmd: "opencode --version",
+		// OpenCode 1 knows only this name. OpenCode 2 reads it as `update = "disable"`.
+		pinSettings: func() *omap {
+			m := newOmap()
+			m.set("autoupdate", false)
+			return m
+		},
+		// OpenCode reads ~/.agents/skills. Without this link it reads ~/.claude/CLAUDE.md.
+		links: []agentLink{{path: "~/.config/opencode/AGENTS.md", target: "~/.agents/AGENTS.md"}},
+	},
 }
 
-func agentsSection(env *Env, spec *config.Spec) (Section, error) {
-	sec := Section{Name: "agents"}
+func geminiInstall(v string) string {
+	if v == "" {
+		v = "latest"
+	}
+	return "npm install -g " + transport.Quote("@google/gemini-cli@"+v)
+}
+
+// agentsSections returns the agents that install before the bundles and those that install after them.
+func agentsSections(env *Env, spec *config.Spec) (before, after Section, err error) {
+	before, after = Section{Name: "agents"}, Section{Name: "agents"}
+	linked := map[string]bool{}
 	for _, a := range spec.Agents {
 		def, ok := agentDefs[a.Name]
 		if !ok {
 			continue
+		}
+		sec := &before
+		if def.afterBundles {
+			sec = &after
 		}
 		g := base{group: "agent " + a.Name}
 		v := ""
@@ -184,7 +276,7 @@ func agentsSection(env *Env, spec *config.Spec) (Section, error) {
 			v = *a.Agent.Version
 		}
 		if v != "" && def.noPin {
-			return sec, fmt.Errorf("agent %s: FAM cannot pin a version, because its installer gives only the latest version. Remove `version`", a.Name)
+			return before, after, fmt.Errorf("agent %s: FAM cannot pin a version, because its installer gives only the latest version. Remove `version`", a.Name)
 		}
 		pt := &PackageTask{base: g, Binary: def.binary, Install: def.install(v), UpdateSh: def.update(v), VersionCmd: def.versionCmd, Pin: v}
 		if strings.HasPrefix(pt.UpdateSh, installMethod(def.binary)) {
@@ -194,30 +286,38 @@ func agentsSection(env *Env, spec *config.Spec) (Section, error) {
 		settings := newOmap()
 		vals, err := fromPkl(a.Agent.Settings)
 		if err != nil {
-			return sec, fmt.Errorf("the settings of agent %s: %w", a.Name, err)
+			return before, after, fmt.Errorf("the settings of agent %s: %w", a.Name, err)
 		}
 		switch m := vals.(type) {
 		case *omap:
 			settings = m
 		case nil:
 		default:
-			return sec, fmt.Errorf("the settings of agent %s must be keys and values (settings { key = value }), not a list or a single value", a.Name)
+			return before, after, fmt.Errorf("the settings of agent %s must be keys and values (settings { key = value }), not a list or a single value", a.Name)
+		}
+		// The settings of FAM: a pinned version must not update itself. The user settings win.
+		own := newOmap()
+		var changed []string
+		if def.settingsBase != nil {
+			mergeInto(own, def.settingsBase(), "", &changed)
 		}
 		if v != "" && def.pinSettings != nil {
-			// A pinned version must not update itself. The user settings win.
-			pinned := def.pinSettings()
-			var changed []string
-			mergeInto(pinned, settings, "", &changed)
-			settings = pinned
+			mergeInto(own, def.pinSettings(), "", &changed)
 		}
+		mergeInto(own, settings, "", &changed)
+		settings = own
 		if len(settings.keys) > 0 {
 			sec.Tasks = append(sec.Tasks, &MergeTask{base: g, Path: def.settings, Format: def.format, Values: settings, Mode: 0o644, Label: def.settings + " (settings)"})
 		}
 		for _, l := range def.links {
+			if linked[l.path] {
+				continue // Gemini CLI and the Antigravity CLI share ~/.gemini/AGENTS.md
+			}
+			linked[l.path] = true
 			sec.Tasks = append(sec.Tasks, &SymlinkTask{base: g, Path: l.path, Target: l.target, Backup: true})
 		}
 	}
-	return sec, nil
+	return before, after, nil
 }
 
 func agentVerify(name string, skills []string) []VerifySpec {
@@ -252,6 +352,16 @@ func agentPathsScript(name string, skills []string) string {
 		b.WriteString(`test -r "$HOME/.gemini/AGENTS.md" || { echo "no ~/.gemini/AGENTS.md" >&2; exit 1; }` + "\n")
 		for _, n := range skills {
 			fmt.Fprintf(&b, `test -r "$HOME/.gemini/config/skills/"%[1]s/SKILL.md || { echo "Antigravity cannot read the skill "%[1]s >&2; exit 1; }`+"\n", transport.Quote(n))
+		}
+	case "gemini":
+		b.WriteString(`test -r "$HOME/.gemini/AGENTS.md" || { echo "no ~/.gemini/AGENTS.md" >&2; exit 1; }` + "\n")
+		for _, n := range skills {
+			fmt.Fprintf(&b, `test -r "$HOME/.agents/skills/"%[1]s/SKILL.md || { echo "Gemini CLI cannot read the skill "%[1]s >&2; exit 1; }`+"\n", transport.Quote(n))
+		}
+	case "opencode":
+		b.WriteString(`test -r "$HOME/.config/opencode/AGENTS.md" || { echo "no ~/.config/opencode/AGENTS.md" >&2; exit 1; }` + "\n")
+		for _, n := range skills {
+			fmt.Fprintf(&b, `test -r "$HOME/.agents/skills/"%[1]s/SKILL.md || { echo "OpenCode cannot read the skill "%[1]s >&2; exit 1; }`+"\n", transport.Quote(n))
 		}
 	default:
 		b.WriteString("true\n")

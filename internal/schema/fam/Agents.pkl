@@ -16,6 +16,6 @@ module fam.Agents
 
 import "base.pkl"
 
-/// The agents. Supported keys: `"claude"` (Claude Code), `"codex"` (Codex), and `"antigravity"`
-/// (Google Antigravity CLI, `agy`).
+/// The agents. Supported keys: `"claude"` (Claude Code), `"codex"` (Codex), `"antigravity"`
+/// (Google Antigravity CLI, `agy`), `"gemini"` (Gemini CLI), and `"opencode"` (OpenCode).
 agents: Mapping<base.AgentName, base.Agent>

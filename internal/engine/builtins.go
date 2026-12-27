@@ -58,6 +58,12 @@ func envScript(spec *config.Spec) []byte {
 			}
 		}
 	}
+	for _, a := range spec.Agents {
+		if d := agentDefs[a.Name].path; d != "" && !seenDirs[d] {
+			dirs = append(dirs, d)
+			seenDirs[d] = true
+		}
+	}
 	// FAM prepends in reverse order, so the first directory is first in PATH.
 	for i := len(dirs) - 1; i >= 0; i-- {
 		b.WriteString(envPathLine(dirs[i]))

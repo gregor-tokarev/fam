@@ -95,7 +95,7 @@ bundles/tool.pkl      # amends "@fam/Bundle.pkl"
 ## Task order on a machine
 
 1. Environment: `~/.config/fam/secrets.env`, `~/.config/fam/env.sh`, and the loader blocks.
-2. Agents: the CLI package, then the settings merge, for each agent. They come after the environment, so that the installers see its variables (for example a proxy).
+2. Agents: the CLI package, then the settings merge, for each agent. They come after the environment, so that the installers see its variables (for example a proxy). Gemini CLI comes after the bundles, because a bundle can install its Node.js.
 3. Bundles: first the `bundles` of `config.pkl` (every machine), then the bundles of each tag of the machine (`tags` in `config.pkl`, in the order of the machine's `tags`), then the `bundles` of the machine entry, each in list order. An entry with the name of an earlier bundle replaces it at its position, so a tag or a machine can change or remove (`state = "absent"`) a bundle of every machine.
 4. The removal of old managed skills. (Skills are tasks of their bundle.)
 5. Instructions.
@@ -142,7 +142,8 @@ User scripts (`Script`, `Package`) run in Bash when the machine has Bash, else i
 | `~/.agents/CLAUDE.md` | The same content, then the rendered `instructions/CLAUDE.md`. |
 | `~/.codex/AGENTS.md` | A link to `~/.agents/AGENTS.md`. |
 | `~/.claude/CLAUDE.md` | A link to `~/.agents/CLAUDE.md`. |
-| `~/.gemini/AGENTS.md` | A link to `~/.agents/AGENTS.md`, only with the agent `antigravity`. |
+| `~/.gemini/AGENTS.md` | A link to `~/.agents/AGENTS.md`, only with the agent `antigravity` or `gemini`. |
+| `~/.config/opencode/AGENTS.md` | A link to `~/.agents/AGENTS.md`, only with the agent `opencode`. |
 | `~/.agents/skills/<name>/` | A copy of each skill, with a `.fam-managed` marker file. |
 | `~/.claude/skills/<name>` | A link to `~/.agents/skills/<name>`. |
 | `~/.gemini/config/skills` | A link to `~/.agents/skills`, only with the agent `antigravity`. |
@@ -428,10 +429,16 @@ On Linux, FAM detects glibc or musl from the machine. On musl, `assets` uses `li
 | Claude Code | `curl -fsSL https://claude.ai/install.sh \| bash` | `claude update` | `bash -s <version>`, then `claude install <version>` | `~/.claude/settings.json` (JSON merge) |
 | Codex | `curl -fsSL https://chatgpt.com/codex/install.sh \| CODEX_NON_INTERACTIVE=1 sh` | the install command again | `sh -s -- --release <version>` | `~/.codex/config.toml` (TOML merge) |
 | Antigravity CLI (`agy`) | `curl -fsSL https://antigravity.google/cli/install.sh \| bash` | `agy update`, or `brew upgrade --cask antigravity-cli` for the Homebrew cask | none: `version` is an error | `~/.gemini/antigravity-cli/settings.json` (JSON merge) |
+| Gemini CLI | `npm install -g @google/gemini-cli@latest` | the install command again, or `brew upgrade` for Homebrew | `npm install -g @google/gemini-cli@<version>` | `~/.gemini/settings.json` (JSON merge) |
+| OpenCode | `curl -fsSL https://opencode.ai/v2/install \| bash -s -- --no-modify-path` | `opencode upgrade` | `--version <version>` of the installer, then `opencode upgrade <version>` | `~/.config/opencode/opencode.json` (JSON merge) |
 
-Sources: https://code.claude.com/docs/en/setup, https://developers.openai.com/codex/cli, and https://antigravity.google/product/antigravity-cli. All install into `~/.local/bin`.
+Sources: https://code.claude.com/docs/en/setup, https://developers.openai.com/codex/cli, https://antigravity.google/product/antigravity-cli, https://github.com/google-gemini/gemini-cli, and https://opencode.ai/docs/. Claude Code, Codex, and the Antigravity CLI install into `~/.local/bin`. Gemini CLI installs into the global folder of npm. OpenCode installs into `~/.opencode/bin`, and FAM adds this folder to `PATH`.
 
 The Antigravity CLI does not read `~/.agents/AGENTS.md` or `~/.agents/skills`. With the agent `antigravity`, FAM links `~/.gemini/AGENTS.md` to `~/.agents/AGENTS.md` and `~/.gemini/config/skills` to `~/.agents/skills`. FAM does not replace a folder at `~/.gemini/config/skills`: move its skills into a bundle, then remove the folder. An update that does not change the output of `--version` is "unchanged". The agent updates follow the rules of [Updates](#updates): the `--version` command is the verify script that decides the update.
+
+Gemini CLI needs Node.js 20 or later with npm, and an npm global folder that the user can write. FAM installs it after the bundles, so a bundle can install Node.js. Since June 2026, Google gives Gemini CLI only to Gemini Code Assist Standard and Enterprise licenses and paid API keys. Other accounts use the Antigravity CLI.
+
+Gemini CLI and OpenCode read `~/.agents/skills`, but not `~/.agents/AGENTS.md`. Gemini CLI reads the same `~/.gemini/AGENTS.md` link as the Antigravity CLI. For this, FAM sets `context.fileName` to `["GEMINI.md", "AGENTS.md"]` in its settings. Gemini CLI saves its memories in the first file, so your own `~/.gemini/GEMINI.md` stays yours. To use other names, set `context.fileName` in the `settings` of the agent, and keep `"AGENTS.md"` in the list. OpenCode also reads `~/.config/opencode/opencode.jsonc`, and a key in that file wins over the same key in `opencode.json`.
 
 A TOML merge writes the file again with sorted keys and without comments. A JSON merge keeps the key order.
 
