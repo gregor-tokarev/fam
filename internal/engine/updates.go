@@ -121,11 +121,12 @@ func readMethods(ctx context.Context, env *Env, ts []Task) {
 // updateNode is one command of a group: the updates of one or more packages, or the check of a
 // satisfied task between updates.
 type updateNode struct {
-	at    int // position in the group; the first one for more packages
-	tools map[string]bool
-	pkgs  []groupPackage
-	check Task
-	after []*updateNode // the nodes that must end first
+	at       int // position in the group; the first one for more packages
+	tools    map[string]bool
+	pkgs     []groupPackage
+	check    Task
+	checkErr error
+	after    []*updateNode // the nodes that must end first
 
 	before []string // the version of each package before all updates
 	known  chan struct{}
@@ -255,7 +256,7 @@ func (n *updateNode) update(ctx context.Context, env *Env, next func(at int) boo
 }
 
 // runUpdateNodes runs the updates of seg, and returns when all commands ended. ran has the error, or
-// nil, of each update that ran. FAM can then still read the last versions: versions waits for them,
+// nil, of each update that ran, and the error of a check between updates. FAM can then still read the last versions: versions waits for them,
 // and returns the versions before and after each update that ran, also as a part of a merged command
 // that failed.
 func runUpdateNodes(ctx context.Context, env *Env, seg []Task, rp *running) (ran map[Task]error, versions func() map[Task][2]string) {
@@ -299,6 +300,7 @@ func runUpdateNodes(ctx context.Context, env *Env, seg []Task, rp *running) (ran
 		case n.check != nil:
 			if c, err := check(ctx, env, n.check); err != nil || c.Status != Satisfied {
 				stopAfter(n.at) // The loop repairs this task before the updates after it.
+				n.checkErr = err
 			}
 		default:
 			label := taskLabel(n.pkgs[0].task)
@@ -322,7 +324,7 @@ func runUpdateNodes(ctx context.Context, env *Env, seg []Task, rp *running) (ran
 			defer close(n.done)
 			run(id, n)
 			commands.Done()
-			if n.now = n.before; len(n.errs) > 0 {
+			if n.now = n.before; len(n.errs)+n.merged > 0 {
 				n.now, n.lost = n.versions(ctx, env)
 			}
 		}()
@@ -332,6 +334,9 @@ func runUpdateNodes(ctx context.Context, env *Env, seg []Task, rp *running) (ran
 	for _, n := range nodes {
 		for i, err := range n.errs {
 			ran[n.pkgs[i].task] = err
+		}
+		if n.checkErr != nil {
+			ran[n.check] = n.checkErr
 		}
 	}
 	return ran, func() map[Task][2]string {
@@ -414,7 +419,8 @@ func isSkill(t Task) bool {
 	return false
 }
 
-// updateGroup returns the tasks from t to the first one that needs a change, or whose update failed.
+// updateGroup returns the tasks from t to the first one that needs a change, or that has a result of
+// an earlier group: the loop reports that result, and can stop or restart units there.
 // With inSection, or after an update that can restart units, it ends with the section, because units
 // restart there. whole is true when no task is left out.
 func (l *applyLoop) updateGroup(t Task, inSection bool) (seg []Task, whole bool) {
@@ -425,11 +431,8 @@ func (l *applyLoop) updateGroup(t Task, inSection bool) (seg []Task, whole bool)
 	whole = true
 	for i := l.pos[t]; i < end; i++ {
 		x := l.order[i]
-		if u, ok := l.updated[x]; ok {
-			if u.err != nil {
-				return seg, false
-			}
-			continue
+		if _, ok := l.updated[x]; ok {
+			return seg, false
 		}
 		if rs, ok := x.(Restarter); ok && hasPendingUpdate(x) && len(rs.Restarts()) > 0 {
 			end = l.secEnd[x]
@@ -503,7 +506,11 @@ func (l *applyLoop) runUpdates(ctx context.Context, t Task, inSection bool) {
 	for _, x := range seg {
 		err, ok := ran[x]
 		if err != nil {
-			l.updated[x] = updated{Failed, "update failed", err}
+			detail := "update failed"
+			if !hasPendingUpdate(x) {
+				detail = "check failed" // FAM never applies a task after an error of its check.
+			}
+			l.updated[x] = updated{Failed, detail, err}
 			whole = false
 			continue
 		}
