@@ -77,7 +77,9 @@ func inside(p, base string) bool {
 // Parse reads `NAME=value` lines. Empty lines and lines that start with `#` are comments.
 // A value can be in single or double quotes. FAM rejects a value that it cannot write safely,
 // for example a value with a new line.
-func Parse(data []byte) ([]Secret, error) {
+func Parse(data []byte) ([]Secret, error) { return parse(data, unquote) }
+
+func parse(data []byte, readValue func(string) (string, error)) ([]Secret, error) {
 	var out []Secret
 	seen := map[string]int{}
 	sc := bufio.NewScanner(bytes.NewReader(data))
@@ -100,7 +102,7 @@ func Parse(data []byte) ([]Secret, error) {
 		if !nameRe.MatchString(name) {
 			return nil, fmt.Errorf("line %d: the text before `=` is not a valid variable name", lineNo)
 		}
-		v, err := unquote(value)
+		v, err := readValue(value)
 		if err != nil {
 			return nil, fmt.Errorf("line %d: the value %v. FAM cannot write it safely", lineNo, err)
 		}
@@ -194,6 +196,39 @@ func unquote(v string) (string, error) {
 		}
 	}
 	return b.String(), nil
+}
+
+// quoted reads a value that is one quoted string: '...' without a single quote inside, or "..."
+// with only the escapes \", \\, \$, and \`. It rejects any other value. So the first line of a value
+// over more than one line is always an error, because its quote is open.
+func quoted(v string) (string, error) {
+	v = strings.TrimSpace(v)
+	if v == "" || (v[0] != '\'' && v[0] != '"') {
+		return "", fmt.Errorf("is not in quotes. A secrets command must print NAME=\"value\", because without quotes FAM cannot see a value over more than one line")
+	}
+	q := v[0]
+	var b strings.Builder
+	for i := 1; i < len(v); i++ {
+		switch c := v[i]; {
+		case c == q:
+			if i != len(v)-1 {
+				return "", fmt.Errorf("has a quote inside the quotes, or text after the closing quote")
+			}
+			return b.String(), nil
+		case c == '\\' && q == '"' && i+1 < len(v):
+			i++
+			if v[i] == 'n' || v[i] == 'r' {
+				return "", fmt.Errorf("contains an escaped new line")
+			}
+			if !strings.ContainsRune("\"\\$`", rune(v[i])) {
+				return "", fmt.Errorf("contains a backslash that is not \\\", \\\\, \\$, or \\`")
+			}
+			b.WriteByte(v[i])
+		default:
+			b.WriteByte(c)
+		}
+	}
+	return "", fmt.Errorf("has an open quote (a value over more than one line has a new line)")
 }
 
 // Header is the first line of the secrets file that FAM writes on a machine.

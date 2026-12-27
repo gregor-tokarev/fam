@@ -134,7 +134,7 @@ User scripts (`Script`, `Package`) run in Bash when the machine has Bash, else i
 
 | Path | Content |
 |---|---|
-| `~/.config/fam/env.sh` | Bundle variables, `~/.local/bin` in `PATH`, and a line that loads the secrets. |
+| `~/.config/fam/env.sh` | Bundle variables, `~/.local/bin` in `PATH`, `FAM_ENV_LOADED=1`, and a line that loads the secrets. |
 | `~/.config/fam/secrets.env` | `export NAME='value'` lines, mode `0600`. |
 | `~/.zshenv`, `~/.bashrc`, `~/.profile` | A marked block (`# >>> fam >>>`) that loads `env.sh`. In `~/.bashrc` the block is the first lines, before any line that stops noninteractive shells. FAM also writes the block into `~/.profile` (login shells), and into `~/.bash_profile` and `~/.bash_login` when they exist, because Bash then does not read `~/.profile`. In the other files the block is the last lines. An installer in the same apply (for example the Vite+ installer) can add lines after it, so FAM checks the blocks again at the end of the apply and moves them back. |
 | `~/.ssh/environment` and `/etc/ssh/sshd_config.d/50-fam-bash-env.conf` | Only on Linux machines where the login shell is Bash and Bash does not read `~/.bashrc` for noninteractive SSH commands (Bash built without `SSH_SOURCE_BASHRC`, for example on Arch Linux and Alpine). A marked block in `~/.ssh/environment` sets `BASH_ENV` to `~/.config/fam/env.sh`, and the sshd drop-in allows only that variable (`PermitUserEnvironment BASH_ENV`). FAM tests the sshd configuration before the reload, and opens a new connection before verify. FAM finds such a Bash from the facts: a Bash with this feature contains the string `SSH2_CLIENT`. |
@@ -254,7 +254,7 @@ On the cockpit, the credentials file must not be `~/.config/fam/secrets.env`, be
 
 ### Command: 1Password, Doppler, sops
 
-FAM can run a command on the cockpit that prints the lines of a [secrets file](#secrets-file). So each store with a command line tool can be the source:
+FAM can run a command on the cockpit that prints one `NAME="value"` line for each secret. So each store with a command line tool can be the source:
 
 ```pkl
 secrets {
@@ -262,41 +262,48 @@ secrets {
 }
 ```
 
-The first element is the program, and each other element is one argument. FAM uses no shell, so `~`, `$NAME`, and `|` have no meaning. The command runs in the project base directory, with the environment of `fam`. It cannot ask for input: sign in before you run FAM. Never put a secret or a token into an argument: `config.pkl` is in Git, and other users of the cockpit can see the arguments of a process.
+The first element is the program, and each other element is one argument. FAM uses no shell, so `~`, `$NAME`, and `|` have no meaning. The command runs in the project base directory, with the environment of `fam`. Never put a secret or a token into an argument: `config.pkl` is in Git, and other users of the cockpit can see the arguments of a process.
 
+- **Values need quotes.** Each value must be one string in `"` or `'`. Inside `"`, the command must write `\"`, `\\`, `\$`, and `` \` `` for these characters. Inside `'`, all characters are literal, and a `'` is not possible. FAM keeps spaces inside the quotes. FAM stops on a value without quotes, because it could not see the difference between a value over more than one line and two secrets. This rule is stricter than for a secrets file.
+- **A value must be on one line.** FAM stops on a new line, and on `\n` inside `"`. FAM can only read what the command prints: when a tool copies a value between quotes without a check, a value that contains a quote, a new line, and text like `NAME="` still looks like two secrets. The recipes below prevent this.
 - **When it runs.** `fam plan`, `fam apply`, and `fam verify` run the command once. FAM keeps no cache, so `--refresh-secrets` changes nothing.
-- **Failures.** FAM stops when the command exits with a code other than `0`, runs for more than 60 seconds, prints a line that is not `NAME=value`, or prints no secrets. The error shows the program, the exit code, or the line number. It never shows the arguments, stdout, or stderr. Run the command yourself in the project folder to see its error.
+- **No terminal.** The command runs in its own session without a terminal and without input. A tool that asks for a passphrase or a sign-in fails: sign in before you run FAM. Ctrl-C, SIGTERM, and the limit of 60 seconds stop the command and its child processes.
+- **Failures.** FAM stops when the command exits with a code other than `0`, prints a line in another form, or prints no secrets. The error shows the program, the exit code, or the line number. It never shows the arguments, stdout, or stderr. Run the command yourself in the project folder to see its error.
 - **`fam check`** does not run the command, because the command can use the network. So it cannot compare the required secret names. It shows a warning when a bundle has required secrets. `fam plan` compares them.
+- **Credentials.** The output of FAM hides the values of `OP_SERVICE_ACCOUNT_TOKEN` and `DOPPLER_TOKEN`. It does not know the credentials of other tools: do not print them in a task or a check.
 
-**1Password.** Put a template with [secret references](https://www.1password.dev/cli/secrets-template-syntax/) into the project, for example `secrets.env.tpl`. It has no secret values, so it can go into Git. Do not put the references in quotes: `op` inserts each value as it is, and a quote in the value would end the quoted text.
+**1Password.** Put a template with [secret references](https://www.1password.dev/cli/secrets-template-syntax/) into the project, for example `secrets.env.tpl`. It has no secret values, so it can go into Git. Write each reference in quotes:
 
 ```sh
-GH_TOKEN={{ op://fleet/github/token }}
-OPENAI_API_KEY={{ op://fleet/openai/key }}
+GH_TOKEN="{{ op://fleet/github/token }}"
+OPENAI_API_KEY="{{ op://fleet/openai/key }}"
 ```
 
 ```pkl
-secrets { command { "op"; "inject"; "-i"; "secrets.env.tpl" } }
+secrets { command { "op"; "inject"; "--strict"; "-i"; "secrets.env.tpl" } }
 ```
 
-Sign in with the 1Password app or `op signin`, or set `OP_SERVICE_ACCOUNT_TOKEN`.
+Keep `--strict`: `op` inserts each value as it is, and [`--strict`](https://www.1password.dev/cli/reference/commands/inject/) makes it fail on a value that could change the lines. It fails on a new line, a quote, a backslash, `$`, `` ` ``, `<`, and some other forms. Such a value cannot come from this recipe: change the value, or use another source.
 
-**Doppler.** Run `doppler login` once, or set `DOPPLER_TOKEN`:
+Set `OP_SERVICE_ACCOUNT_TOKEN` for a [service account](https://www.1password.dev/service-accounts/use-with-1password-cli/). The sign-in with the 1Password app belongs to one terminal, and FAM gives `op` no terminal, so it can ask on each run or fail.
+
+**Doppler.** Name the secrets that you want in a template, for example `secrets.env.tpl`. It has no secret values. `printf "%q"` writes the quotes and the escapes:
+
+```
+GH_TOKEN={{printf "%q" .GH_TOKEN}}
+OPENAI_API_KEY={{printf "%q" .OPENAI_API_KEY}}
+```
 
 ```pkl
-secrets {
-  command {
-    "doppler"; "secrets"; "download"; "--no-file"; "--no-fallback"; "--format"; "env"
-    "--project"; "fleet"; "--config"; "prd"
-  }
-}
+secrets { command { "doppler"; "secrets"; "substitute"; "secrets.env.tpl"; "--project"; "fleet"; "--config"; "prd" } }
 ```
 
-Without `--no-fallback`, `doppler` saves an encrypted copy on the cockpit and uses it when Doppler does not answer. Doppler also sends `DOPPLER_PROJECT`, `DOPPLER_CONFIG`, and `DOPPLER_ENVIRONMENT`. They go to the machines like the other secrets, and FAM hides their values in the output, also when such a value is a common word.
+Run `doppler login` once, or set `DOPPLER_TOKEN`. FAM stops on a value with a new line, a tab, or another control character, and on a name that Doppler does not have. Do not use `doppler secrets download`: it also prints `DOPPLER_PROJECT`, `DOPPLER_CONFIG`, and `DOPPLER_ENVIRONMENT`. Every new shell on every machine would then have them, and a plain `doppler run` in another folder could use that project and config, for example production.
 
-**sops.** Encrypt a `NAME=value` file. The encrypted file can go into the project and into Git:
+**sops.** Write the values in double quotes, with the escapes above, and encrypt the file. The encrypted file can go into the project and into Git:
 
 ```sh
+cat ~/plain.env     # GH_TOKEN="…"
 sops encrypt --age <public key> ~/plain.env > secrets.env
 ```
 
@@ -304,7 +311,7 @@ sops encrypt --age <public key> ~/plain.env > secrets.env
 secrets { command { "sops"; "decrypt"; "secrets.env" } }
 ```
 
-`sops` finds the private key itself, for example in `~/.config/sops/age/keys.txt` on Linux, or with `SOPS_AGE_KEY_FILE`. The name of the encrypted file must end in `.env`. `sops` prints a new line in a value as `\n`, and without quotes FAM keeps these two characters.
+`sops` finds the private key itself, for example in `~/.config/sops/age/keys.txt` on Linux, or with `SOPS_AGE_KEY_FILE`. The key file must not have a passphrase. The name of the encrypted file must end in `.env`. `sops` keeps the quotes. It prints a new line in a value as `\n`, and FAM stops on that inside `"`. Inside `'`, FAM keeps the two characters, so use `"`.
 
 ### Environment variables
 
@@ -316,7 +323,9 @@ secrets {
 }
 ```
 
-FAM reads only these variables. `fam plan`, `fam apply`, and `fam verify` stop when a variable is not set or is empty (CI systems often set an unknown secret to an empty value), and name all of them. `fam check` needs no values: it compares the listed names with the required secret names. There is no cache.
+FAM reads only these variables. `fam plan`, `fam apply`, and `fam verify` stop when a variable is not set or is empty (CI systems often set an unknown secret to an empty value), and name all of them. `fam check` does not read the values: it compares the listed names with the required secret names. There is no cache.
+
+This source is for CI and other places where the shell does not load the files of FAM. On a machine that FAM manages, each new shell loads the values of the last apply, so FAM would read its own old values. `env.sh` sets `FAM_ENV_LOADED`, and FAM stops when it finds this variable. If you set all listed variables yourself in such a shell, run `env -u FAM_ENV_LOADED fam apply`. A shell from before the first apply with this version of FAM does not have the variable: open a new shell.
 
 ### Required secrets
 

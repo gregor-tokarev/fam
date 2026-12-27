@@ -201,7 +201,7 @@ agents = import("agents.pkl").agents
 //     credentials = "~/.config/fam-secrets/infisical.env"
 //   }
 // }
-// Or from a command that prints NAME=value lines (1Password, Doppler, sops):
+// Or from a command that prints NAME="value" lines (1Password, Doppler, sops):
 // secrets { command { "sops"; "decrypt"; "secrets.env" } }
 // Or from environment variables, for example in CI:
 // secrets { environment { "GH_TOKEN" } }

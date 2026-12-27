@@ -41,6 +41,13 @@ func loadSecrets(ctx context.Context, sec *pklbase.Secrets, projectBase string, 
 		out.List, out.Hidden, out.Warnings = res.Secrets, res.Hidden, res.Warnings
 		return out, err
 	case sec.Command != nil:
+		// The credentials of the documented stores. A task or a check on the cockpit can print them.
+		for _, name := range []string{"OP_SERVICE_ACCOUNT_TOKEN", "DOPPLER_TOKEN"} {
+			out.Hidden = append(out.Hidden, os.Getenv(name))
+		}
+		if err := secrets.CheckCommand(*sec.Command); err != nil {
+			return out, err
+		}
 		if offline {
 			return out, errCommandOffline
 		}
@@ -48,6 +55,9 @@ func loadSecrets(ctx context.Context, sec *pklbase.Secrets, projectBase string, 
 		out.List = list
 		return out, err
 	case sec.Environment != nil:
+		if os.Getenv(envLoaded) != "" && !offline {
+			return out, fmt.Errorf("this shell loaded ~/.config/fam/env.sh, so the variables in the secrets environment can be old values that FAM wrote. Run FAM where that file is not loaded, for example in a CI job, or use another source. If you set all of them in this shell yourself, run `env -u %s fam ...`", envLoaded)
+		}
 		list, err := secrets.FromEnvironment(*sec.Environment, os.LookupEnv, offline)
 		out.List = list
 		return out, err

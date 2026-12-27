@@ -33,7 +33,8 @@ type Secrets struct {
 	Infisical *Infisical `pkl:"infisical"`
 
 	// Read the secrets from the output of a command on the cockpit, for example the CLI of
-	// 1Password, Doppler, or sops. The command prints the lines of a secrets file: `NAME=value`.
+	// 1Password, Doppler, or sops. The command prints one `NAME="value"` line for each secret.
+	// Each value must be in quotes and on one line.
 	//
 	// ```
 	// secrets {
@@ -43,7 +44,7 @@ type Secrets struct {
 	//
 	// The first element is the program, and each other element is one argument. FAM uses no shell,
 	// so `~`, `$NAME`, and `|` have no meaning. The command runs in the project base directory,
-	// cannot ask for input, and must end in 60 seconds. Never put a secret into an argument.
+	// has no terminal, and must end in 60 seconds. Never put a secret into an argument.
 	// FAM runs it once for each plan, apply, and verify, and keeps no cache.
 	// `fam check` does not run it.
 	Command *[]string `pkl:"command"`
@@ -56,6 +57,7 @@ type Secrets struct {
 	// }
 	// ```
 	//
-	// Plan, apply, and verify stop when a variable is not set or is empty.
+	// Plan, apply, and verify stop when a variable is not set or is empty, and in a shell that
+	// loaded `~/.config/fam/env.sh`, because its variables can be old values that FAM wrote.
 	Environment *[]string `pkl:"environment"`
 }
