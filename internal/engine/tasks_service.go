@@ -19,6 +19,11 @@ type ServiceTask struct {
 	Running bool
 	Absent  bool
 	units   []Unit
+	// From the last check that found a difference: wasOn is true when the unit was enabled or
+	// active, created when it had no unit file, and wrote when the unit file was different.
+	wasOn, created, wrote bool
+	// wantSHA is the unit file that a removal with orphan expects.
+	wantSHA string
 }
 
 // Kind implements Task.
@@ -88,6 +93,9 @@ func needGUISession(ctx context.Context, env *Env, t *ServiceTask) error {
 type serviceState struct {
 	fileExists, fileSame, enabled, active bool
 	diff                                  *output.Diff
+	// pathExists is also true for a link or folder in place of the unit file.
+	pathExists bool
+	sha        string
 }
 
 func (t *ServiceTask) state(ctx context.Context, env *Env) (serviceState, error) {
@@ -110,7 +118,11 @@ func (t *ServiceTask) state(ctx context.Context, env *Env) (serviceState, error)
 	if err != nil {
 		return st, err
 	}
+	st.pathExists = fi.Exists
 	st.fileExists = fi.Exists && fi.Type == "file"
+	if st.fileExists {
+		st.sha = fi.SHA256
+	}
 	if t.Content != nil {
 		st.fileSame = st.fileExists && fi.SHA256 == sha([]byte(*t.Content))
 	}
@@ -169,6 +181,12 @@ func (t *ServiceTask) Check(ctx context.Context, env *Env) (Check, error) {
 	if err != nil {
 		return Check{}, err
 	}
+	if t.orphan != nil && t.wantSHA != "" && st.sha != t.wantSHA {
+		if st.pathExists || st.enabled || st.active {
+			return t.orphan.leave("its unit file is not the one that FAM wrote"), nil
+		}
+		return Check{Status: Satisfied}, nil
+	}
 	var diffs []string
 	if t.Absent {
 		if st.active {
@@ -198,6 +216,7 @@ func (t *ServiceTask) Check(ctx context.Context, env *Env) (Check, error) {
 	if len(diffs) == 0 {
 		return Check{Status: Satisfied}, nil
 	}
+	t.wasOn, t.created, t.wrote = st.enabled || st.active, !st.pathExists, !st.fileSame
 	return Check{Status: Change, Detail: strings.Join(diffs, ", "), Diff: st.diff}, nil
 }
 
@@ -215,13 +234,13 @@ func (t *ServiceTask) Apply(ctx context.Context, env *Env) (string, error) {
 		if env.Facts.Init == "launchd" {
 			d := launchdDomain(t.Scope)
 			steps = append(steps, fmt.Sprintf(`d=%s; launchctl bootout "$d/"%s 2>/dev/null || true`, d, u))
-			if t.Content != nil {
+			if t.Content != nil && st.fileExists {
 				steps = append(steps, "rm -f -- "+transport.Quote(p))
 			}
 		} else {
 			sc := systemctl(t.Scope)
 			steps = append(steps, fmt.Sprintf("%s disable --now %s 2>/dev/null || %s stop %s 2>/dev/null || true", sc, u, sc, u))
-			if t.Content != nil {
+			if t.Content != nil && st.fileExists {
 				steps = append(steps, "rm -f -- "+transport.Quote(p), sc+" daemon-reload")
 			}
 		}

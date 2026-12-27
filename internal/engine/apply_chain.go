@@ -142,11 +142,24 @@ func (l *applyLoop) runChain(ctx context.Context, t Task) {
 		ops[i].op.Index = i
 		wire[i] = ops[i].op
 	}
+	record := l.firstRecord
+	if record == nil && !l.recordSeen && l.mr.record.exists {
+		record = l.mr.record.raw // Write the same record again: this fails when another run changed it.
+	}
+	if record != nil {
+		wire = append([]transport.PrimOp{l.recordOp(record, len(ops))}, wire...)
+	}
 	l.env.markChanging(ctx)
 	results := make(map[int]transport.PrimResult, len(ops))
 	l.mr.p.Task(l.step+1, taskLabel(t))
 	step := l.step
 	err := tb.BatchPrims(ctx, wire, func(pr transport.PrimResult) {
+		if pr.Index == len(ops) {
+			if l.recordResult(tb, record, pr) != nil {
+				l.firstRecord = record // flushRecord writes it, or fails.
+			}
+			return
+		}
 		results[pr.Index] = pr
 		step += len(ops[pr.Index].tasks)
 		if next := pr.Index + 1; next < len(ops) {

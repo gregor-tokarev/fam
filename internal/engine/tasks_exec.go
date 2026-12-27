@@ -129,6 +129,8 @@ type PackageTask struct {
 	MethodSh string
 	method   string
 	units    []Unit
+	// uninstalled is true after the uninstall command of this run succeeded.
+	uninstalled bool
 }
 
 func (t *PackageTask) applySudo() bool { return t.sudo || t.ApplySudo }
@@ -264,6 +266,10 @@ func (t *PackageTask) Check(ctx context.Context, env *Env) (Check, error) {
 	ok, err := t.installed(ctx, env)
 	if err == errNoManager {
 		// An earlier task can install the package manager (for example Node.js for npm).
+		if t.orphan != nil {
+			t.orphan.keep = true
+			return t.orphan.leave(t.Manager + " is not on the machine, so FAM cannot uninstall it. FAM tries again on the next apply"), nil
+		}
 		if t.Absent {
 			return Check{Status: Satisfied, Detail: t.Manager + " is not installed"}, nil
 		}
@@ -273,6 +279,16 @@ func (t *PackageTask) Check(ctx context.Context, env *Env) (Check, error) {
 		return Check{}, err
 	}
 	if t.Absent {
+		if !ok && t.orphan != nil && !t.uninstalled {
+			// Another copy of the manager can answer here, without the package that FAM installed.
+			r, err := env.UserScript(ctx, t.binCheckScript(env), t.sudo, "find "+t.Binary, 2*time.Minute)
+			if err != nil {
+				return Check{}, err
+			}
+			if r.Code == 0 {
+				return t.orphan.leave(t.Manager + " does not have it, but the program " + t.Binary + " is still there"), nil
+			}
+		}
 		if !ok {
 			return Check{Status: Satisfied}, nil
 		}
@@ -315,6 +331,7 @@ func (t *PackageTask) Apply(ctx context.Context, env *Env) (string, error) {
 	if r.Code != 0 {
 		return "", sudoHint(&ExitError{Label: strings.TrimSuffix(verb, "ed"), Code: r.Code, Stderr: r.Err(), Stdout: r.Out()}, t.applySudo(), "package")
 	}
+	t.uninstalled = t.Absent
 	if t.Manager == "apt" && !t.CustomInstall && !t.Absent {
 		env.aptUpdated = true
 	}

@@ -43,6 +43,18 @@ type applyLoop struct {
 	batchedDone map[*PackageTask]batchPkgResult
 	step        int
 
+	// firstRecord is the record that FAM must write before the first change, or nil.
+	firstRecord []byte
+	// recordFailed is true when FAM could not write the first record, or saw that another run
+	// changed it.
+	recordFailed bool
+	// recordSeen is true when this run found the record unchanged right before a change.
+	recordSeen bool
+	// touched is true when an Apply ran, or an update that runUpdates did not confirm.
+	touched bool
+	// applied holds the tasks whose Apply ran and succeeded in this run.
+	applied map[Task]bool
+
 	// Chains (see apply_chain.go): the results of the first checks, the results of tasks that ran
 	// in a chain, and the tasks that must run alone.
 	first      map[Task]checked
@@ -77,6 +89,7 @@ func newApplyLoop(mr *machineRun, pre map[Task]checked) *applyLoop {
 		chained:            map[Task]chained{},
 		chainTried:         map[Task]bool{},
 		updated:            map[Task]updated{},
+		applied:            map[Task]bool{},
 	}
 	for t, res := range pre {
 		l.satisfied[t] = res.err == nil && res.c.Status == Satisfied
@@ -103,12 +116,36 @@ func newApplyLoop(mr *machineRun, pre map[Task]checked) *applyLoop {
 
 func (l *applyLoop) run(ctx context.Context, preVerify map[int][2]shellRun) {
 	l.r.Status = "ok"
+	var err error
+	if l.firstRecord, err = l.recordData(false); err != nil {
+		setError(l.r, err)
+		return
+	}
 	l.mr.p.Count("applying", countTasks(l.mr.sects, true))
 	for _, s := range l.mr.sects {
 		if recordSkippedSection(l.r, s) {
 			continue
 		}
 		l.runSection(ctx, s)
+	}
+	var last []byte
+	if l.r.ErrorKind != "connection" && !l.recordFailed {
+		if last, err = l.recordData(true); err != nil {
+			setError(l.r, err)
+		}
+	}
+	saveLast := func() {
+		err := l.writeRecord(ctx, last)
+		if last == nil && l.touched && !l.recordFailed && l.r.ErrorKind != "connection" {
+			err = l.confirmRecord(ctx) // Another run can have changed it.
+		}
+		if err != nil {
+			setError(l.r, err)
+		}
+	}
+	blocks := l.r.Status != "error" && l.verified == nil && !l.stopped && l.mutated
+	if !blocks {
+		saveLast()
 	}
 	if l.r.Status == "error" {
 		return
@@ -118,9 +155,9 @@ func (l *applyLoop) run(ctx context.Context, preVerify map[int][2]shellRun) {
 	}
 	if l.verified != nil {
 		preVerify = l.verified
-	} else if !l.stopped && l.mutated {
+	} else if blocks {
 		l.mr.p.Stage("checking the shell blocks")
-		l.stopped = restoreBlocks(ctx, l.env, l.mr, l.index)
+		l.stopped = restoreBlocks(ctx, l.env, l.mr, l.index, saveLast)
 		if l.r.Status == "error" {
 			return
 		}
@@ -174,7 +211,14 @@ func (l *applyLoop) runSection(ctx context.Context, s Section) {
 			}
 		}
 		if _, ok := l.updated[t]; !ok && l.satisfied[t] && hasPendingUpdate(t) {
+			if !l.flushRecord(ctx, t) {
+				continue
+			}
 			l.runUpdates(ctx, t, s.RestartUnits && len(l.units) > 0)
+			if l.stopped {
+				ti-- // Report t like each task after a failure.
+				continue
+			}
 		}
 		if u, ok := l.updated[t]; ok {
 			u = l.recheckUpdated(ctx, t, u, s.RestartUnits && len(l.units) > 0)
@@ -191,6 +235,9 @@ func (l *applyLoop) runSection(ctx context.Context, s Section) {
 		if ch, ok := l.chained[t]; ok {
 			delete(l.chained, t)
 			l.finishChained(ctx, s.Name, t, ch)
+			continue
+		}
+		if p := l.preChecked(t); (p == nil || p.err != nil || hasPendingUpdate(t)) && !l.flushRecord(ctx, t) {
 			continue
 		}
 		// After an apply, update, or restart, refresh the next segment in parallel: either a run
@@ -226,12 +273,36 @@ func (l *applyLoop) runSection(ctx context.Context, s Section) {
 		l.step++
 		l.mr.p.Task(l.step, taskLabel(t))
 		st, detail, err, tc := applyTask(ctx, l.env, t, p)
+		if st == Failed && removalOf(t) != nil && !transport.IsConnError(err) {
+			err = fmt.Errorf("%w\nThe config no longer lists the bundle, and FAM does this removal before all other tasks, on each apply. Remove %s %s by hand, then apply again", err, t.Kind(), t.Name())
+		}
 		l.afterChange(s.Name, t, st, detail, err, tc)
 	}
 
 	if s.RestartUnits && !l.failedInSection && !l.stopped {
 		l.restartSectionUnits(ctx)
 	}
+}
+
+// flushRecord writes the first record when no chain wrote it. When that fails, FAM changes nothing:
+// it skips t and all tasks after it.
+func (l *applyLoop) flushRecord(ctx context.Context, t Task) bool {
+	var err error
+	_, local := l.env.T.(*transport.Local)
+	if l.firstRecord == nil && !l.recordSeen && (local || removalOf(t) != nil) {
+		// Over SSH, this costs a round trip. Without a removal, a chain or the end of the run does it.
+		err = l.confirmRecord(ctx)
+	} else {
+		err = l.writeRecord(ctx, l.firstRecord)
+	}
+	if err == nil {
+		return true
+	}
+	setError(l.r, err)
+	l.stopped, l.failedInSection, l.recordFailed = true, true, true
+	l.r.Tasks = append(l.r.Tasks, taskResult(t, Skipped, "an earlier task failed", nil))
+	l.r.Counts.Add(string(Skipped))
+	return false
 }
 
 // preChecked returns a pre-checked result when it can skip re-checking t: either a current
@@ -356,14 +427,17 @@ func (l *applyLoop) afterChange(sectionName string, t Task, st Status, detail st
 	}
 	switch tc {
 	case touchApply:
-		l.mutated = true
+		l.mutated, l.touched = true, true
 		l.pre, l.refresh, l.fresh = nil, true, false
 		if _, isPkg := t.(*PackageTask); !isPkg {
 			l.env.aptUpdated = false
 		}
 	case touchUpdate:
-		l.mutated = true
+		l.mutated, l.touched = true, true
 		l.pre, l.refresh, l.fresh = nil, true, false
+	}
+	if st == Changed && tc == touchApply {
+		l.applied[t] = true
 	}
 	l.index[t] = len(l.r.Tasks)
 	l.r.Tasks = append(l.r.Tasks, taskResult(t, st, detail, err))

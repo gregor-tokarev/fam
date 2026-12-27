@@ -52,6 +52,10 @@ FAM halts before writing on conflicts:
 - **Unmanaged `GitHubRelease` binary**: `~/.local/bin/<bin>` without `~/.local/state/fam/releases/<bin>.json`. Delete binary.
 - **Agent paths**: `claude` (`~/.claude/{settings.json,CLAUDE.md,skills/<n>}`), `codex` (`~/.codex/{config.toml,AGENTS.md}`), `antigravity` (`~/.gemini/antigravity-cli/settings.json`, `~/.gemini/{AGENTS.md,config/skills}`), `gemini` (`~/.gemini/{settings.json,AGENTS.md}`, needs npm), `opencode` (`~/.config/opencode/{opencode.json,AGENTS.md}`).
 
+## Deleted Bundles
+
+Apply records what it made in `~/.local/state/fam/bundles.json` on each machine. When the config no longer lists a bundle, FAM removes only what it made and what nobody changed since (SHA-256). Stays, with a warning: scripts, custom `uninstall`, items that were there before FAM or before this record, and changed files. `state = "absent"` removes those too, also when they belong to the user. A task deleted from a listed bundle stays: set `state = "absent"` on it. One project per machine: a second project removes the bundles of the first.
+
 ## Platform and Logs
 
 - **Arch/Alpine Bash**: without `SSH_SOURCE_BASHRC`, FAM writes `~/.ssh/environment` (`BASH_ENV`) and `/etc/ssh/sshd_config.d/50-fam-bash-env.conf` (sudo) and reconnects.
