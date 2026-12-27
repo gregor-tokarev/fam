@@ -158,24 +158,25 @@ func parseJSON(data []byte) (*omap, error) {
 	return m, nil
 }
 
-// parseJSONC also accepts comments and trailing commas. lossy reports that the file has them, so a
-// rewrite loses them.
-func parseJSONC(data []byte) (m *omap, lossy bool, err error) {
+// parseJSONC also accepts comments, and trailing commas when commas is true. lossy reports that the
+// file has them, so a rewrite loses them.
+func parseJSONC(data []byte, commas bool) (m *omap, lossy bool, err error) {
 	if m, err = parseJSON(data); err == nil {
 		return m, false, nil
 	}
-	m, err = parseJSON(stripJSONC(data))
+	m, err = parseJSON(stripJSONC(data, commas))
 	return m, true, err
 }
 
-// stripJSONC blanks comments and trailing commas outside strings.
-func stripJSONC(data []byte) []byte {
+// stripJSONC blanks comments, and trailing commas when commas is true, outside strings.
+func stripJSONC(data []byte, commas bool) []byte {
 	out := bytes.Clone(data)
-	comma := -1 // a comma with only space and comments after it
+	comma := -1     // a comma with a value before it, and only space and comments after it
+	prev := byte(0) // the last byte that is not space or a comment
 	for i := 0; i < len(out); i++ {
 		switch c := out[i]; {
 		case c == '"':
-			comma = -1
+			comma, prev = -1, c
 			for i++; i < len(out) && out[i] != '"'; i++ {
 				if out[i] == '\\' {
 					i++
@@ -200,13 +201,17 @@ func stripJSONC(data []byte) []byte {
 			i--
 		case c == ',':
 			comma = i
+			if prev == '{' || prev == '[' || prev == ',' {
+				comma = -1
+			}
+			prev = c
 		case c == '}' || c == ']':
-			if comma >= 0 {
+			if commas && comma >= 0 {
 				out[comma] = ' '
 			}
-			comma = -1
+			comma, prev = -1, c
 		case c != ' ' && c != '\t' && c != '\n' && c != '\r':
-			comma = -1
+			comma, prev = -1, c
 		}
 	}
 	return out
@@ -460,8 +465,9 @@ func equalValues(a, b any) bool {
 	}
 }
 
-// MergeTask merges keys into a JSON or TOML file. The format "jsonc" is JSON of a tool that accepts
-// comments. FAM writes plain JSON, so it first saves a copy of a file with comments.
+// MergeTask merges keys into a JSON or TOML file. The format "json-comments" is JSON of a tool that
+// accepts comments, and "jsonc" also accepts trailing commas. FAM writes plain JSON, so it first
+// saves a copy of a file with comments.
 type MergeTask struct {
 	base
 	Path   string
@@ -510,7 +516,7 @@ func (t *MergeTask) compute(ctx context.Context, env *Env) (out []byte, keys []s
 		return nil, nil, fi, mode, false, nil
 	}
 	switch t.Format {
-	case "json", "jsonc":
+	case "json", "json-comments", "jsonc":
 		var buf bytes.Buffer
 		if err := writeJSON(&buf, doc, ""); err != nil {
 			return nil, nil, transport.FileInfo{}, 0, false, err
@@ -532,8 +538,8 @@ func (t *MergeTask) parse(p string, data []byte) (doc *omap, lossy bool, err err
 	switch t.Format {
 	case "json":
 		doc, err = parseJSON(data)
-	case "jsonc":
-		doc, lossy, err = parseJSONC(data)
+	case "json-comments", "jsonc":
+		doc, lossy, err = parseJSONC(data, t.Format == "jsonc")
 	case "toml":
 		name = "TOML"
 		doc, err = parseTOML(data)

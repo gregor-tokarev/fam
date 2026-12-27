@@ -35,8 +35,8 @@ type agentDef struct {
 	install    func(version string) string
 	update     func(version string) string
 	versionCmd string
-	// path is a PATH entry for an agent that does not install into ~/.local/bin. It comes before the
-	// folders of the bundles, so that another copy there does not hide a pinned version.
+	// path is a PATH entry for an agent that does not install into ~/.local/bin. It comes first in
+	// PATH, so that another copy does not hide a pinned version.
 	path string
 	// afterBundles is true when the agent needs a program that a bundle can install (Node.js).
 	afterBundles bool
@@ -185,7 +185,7 @@ fi`
 	"gemini": {
 		binary:       "gemini",
 		settings:     "~/.gemini/settings.json",
-		format:       "jsonc",
+		format:       "json-comments",
 		afterBundles: true,
 		install:      geminiInstall,
 		update:       geminiInstall,

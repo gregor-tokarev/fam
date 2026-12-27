@@ -122,7 +122,7 @@ type PackageTask struct {
 	// SkipUpdate turns the update off for this run, with this detail. FAM sets it before the
 	// apply loop when the verify scripts of the bundle pass.
 	SkipUpdate string
-	// Dir is a folder of the binary (`~/…`) that is in PATH only after FAM writes env.sh.
+	// Dir is the folder of the binary (`~/…`), which env.sh puts first in PATH.
 	Dir string
 	// MethodSh prints how an agent was installed (see installMethodTools). readMethods keeps the
 	// answer in method, so that the update does not wait for package managers that it does not use.
@@ -166,7 +166,7 @@ func (t *PackageTask) pathSh() string {
 	if t.Dir == "" {
 		return ""
 	}
-	return envPathLine(t.Dir)
+	return envPathFirstLine(t.Dir)
 }
 
 func (t *PackageTask) binCheckScript(env *Env) string {

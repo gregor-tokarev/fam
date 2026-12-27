@@ -28,11 +28,19 @@ const (
 
 // envPathLine is one PATH entry in ~/.config/fam/env.sh.
 func envPathLine(d string) string {
+	return fmt.Sprintf("case \":$PATH:\" in *\":%[1]s:\"*) ;; *) PATH=\"%[1]s:$PATH\" ;; esac\n", envPathDir(d))
+}
+
+// envPathFirstLine puts a folder first in PATH, also when PATH already has it at a later place.
+func envPathFirstLine(d string) string {
+	return fmt.Sprintf("case \"$PATH:\" in \"%[1]s:\"*) ;; *) PATH=\"%[1]s:$PATH\" ;; esac\n", envPathDir(d))
+}
+
+func envPathDir(d string) string {
 	if strings.HasPrefix(d, "~/") {
 		d = "$HOME/" + d[2:]
 	}
-	d = strings.ReplaceAll(d, `"`, `\"`)
-	return fmt.Sprintf("case \":$PATH:\" in *\":%[1]s:\"*) ;; *) PATH=\"%[1]s:$PATH\" ;; esac\n", d)
+	return strings.ReplaceAll(d, `"`, `\"`)
 }
 
 // envLoaded is the variable that env.sh sets. With it, the `environment` secrets source knows that
@@ -45,15 +53,8 @@ func envScript(spec *config.Spec) []byte {
 	var b strings.Builder
 	b.WriteString("# Written by FAM. Do not edit. FAM replaces this file on each apply.\n")
 	b.WriteString("# Shells load it from a marked block in ~/.zshenv, ~/.bashrc, and ~/.profile.\n")
-	var dirs []string
+	dirs := []string{"~/.local/bin"}
 	seenDirs := map[string]bool{"~/.local/bin": true}
-	for _, a := range spec.Agents {
-		if d := agentDefs[a.Name].path; d != "" && !seenDirs[d] {
-			dirs = append(dirs, d)
-			seenDirs[d] = true
-		}
-	}
-	dirs = append(dirs, "~/.local/bin")
 	for _, u := range spec.Bundles {
 		if u.State != "present" || u.Skipped() {
 			continue
@@ -68,6 +69,11 @@ func envScript(spec *config.Spec) []byte {
 	// FAM prepends in reverse order, so the first directory is first in PATH.
 	for i := len(dirs) - 1; i >= 0; i-- {
 		b.WriteString(envPathLine(dirs[i]))
+	}
+	for _, a := range spec.Agents {
+		if d := agentDefs[a.Name].path; d != "" {
+			b.WriteString(envPathFirstLine(d))
+		}
 	}
 	b.WriteString("export PATH\n")
 	for _, u := range spec.Bundles {
