@@ -95,17 +95,17 @@ func Parse(data []byte) ([]Secret, error) {
 		if !ok {
 			return nil, fmt.Errorf("line %d: no `=`. Use NAME=value", lineNo)
 		}
+		// No error shows the name: in a value over more than one line, it can be a part of the value.
 		name = strings.TrimSpace(name)
 		if !nameRe.MatchString(name) {
-			// Do not show the name: in a value over more than one line, this is a part of the value.
 			return nil, fmt.Errorf("line %d: the text before `=` is not a valid variable name", lineNo)
 		}
 		v, err := unquote(value)
 		if err != nil {
-			return nil, fmt.Errorf("line %d: the value of %s %v. FAM cannot write it safely", lineNo, name, err)
+			return nil, fmt.Errorf("line %d: the value %v. FAM cannot write it safely", lineNo, err)
 		}
 		if !SafeValue(v) {
-			return nil, fmt.Errorf("line %d: the value of %s contains a control character or a new line. FAM cannot write it safely", lineNo, name)
+			return nil, fmt.Errorf("line %d: the value contains a control character or a new line. FAM cannot write it safely", lineNo)
 		}
 		if i, ok := seen[name]; ok {
 			out[i].Value = v
