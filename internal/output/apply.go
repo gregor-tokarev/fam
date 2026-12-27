@@ -193,26 +193,42 @@ func (p painter) machine(m *MachineResult) string {
 	return b.String()
 }
 
-// changes describes the changed tasks of one bundle on one line. Programs keep their versions.
-// Other kinds become a count when there are two or more.
+// changes describes the changed tasks of one bundle on one line. Tasks where the detail matters
+// keep it. The others become a count when there are two or more of a kind.
 func changes(ts []TaskResult) string {
 	var out, kinds []string
 	byKind := map[string][]TaskResult{}
 	for _, t := range ts {
-		// A detail about a saved copy tells where the old file of the user is.
-		if t.Kind == "package" || t.Kind == "github-release" || strings.Contains(t.Detail, "saved as") {
-			out = append(out, t.Name+" "+t.Detail)
+		removes := strings.HasPrefix(t.Detail, "remove")
+		detailed := strings.Contains(t.Detail, "saves a copy") // Of a file of the user.
+		switch t.Kind {
+		case "package", "github-release", "service", "linger", "skills":
+			detailed = true
+		case "merge":
+			detailed = detailed || removes // FAM removes keys, not the file.
+		}
+		if detailed {
+			out = append(out, t.Name+": "+t.Detail)
 			continue
 		}
-		if byKind[t.Kind] == nil {
-			kinds = append(kinds, t.Kind)
+		kind := t.Kind
+		if removes {
+			kind = "removed " + kind
 		}
-		byKind[t.Kind] = append(byKind[t.Kind], t)
+		if byKind[kind] == nil {
+			kinds = append(kinds, kind)
+		}
+		byKind[kind] = append(byKind[kind], t)
 	}
 	for _, k := range kinds {
-		if l := byKind[k]; len(l) == 1 {
+		l := byKind[k]
+		if len(l) == 1 {
 			name, _, _ := strings.Cut(l[0].Name, " (bundle ")
 			out = append(out, k+" "+name)
+			continue
+		}
+		if noun, ok := strings.CutPrefix(k, "removed "); ok {
+			out = append(out, "removed "+count(len(l), noun))
 		} else {
 			out = append(out, count(len(l), k))
 		}
