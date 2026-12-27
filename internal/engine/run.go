@@ -50,6 +50,8 @@ type Options struct {
 	RunID    string
 	// OnRedactor receives the redactor for the secret values, so that the run log can hide them.
 	OnRedactor func(*output.Redactor)
+	// LogDir is the folder of the run log, or "". FAM shows it with the result.
+	LogDir string
 	// RefreshSecrets reads the secrets from Infisical also when the cache is fresh.
 	RefreshSecrets bool
 	// Update runs the update command of each package. Without it, apply skips the updates of a
@@ -134,18 +136,16 @@ func Run(ctx context.Context, opts Options) *output.Run {
 	// it finds in the secrets file of each machine (after a rotation, scripts still see them).
 	var secretMu sync.Mutex
 	var hidden []string
-	known := output.Known{Paths: []string{local.Home, opts.Project.Base}, Names: []string{local.User, local.Hostname}}
-	for _, m := range machines {
-		known.Names = append(known.Names, m.Name, m.User, m.Address)
-	}
+	// known is only text that shownFacts and shownPaths also have, so that FAM warns about each
+	// secret in it.
+	known := output.Known{Paths: []string{local.Home, opts.Project.Base}}
 	redactor := output.NewRedactor(nil, known)
-	// addSecrets also adds the facts of a machine to the text that stays readable.
-	addSecrets := func(values []string, f facts.Facts) {
+	addSecrets := func(values []string, names output.Known) {
 		secretMu.Lock()
 		defer secretMu.Unlock()
 		hidden = append(hidden, values...)
-		known.Paths = append(known.Paths, f.Home)
-		known.Names = append(known.Names, f.User, f.Hostname)
+		known.Paths = append(known.Paths, names.Paths...)
+		known.Names = append(known.Names, names.Names...)
 		redactor = output.NewRedactor(hidden, known)
 		opts.Reporter.SetRedactor(redactor)
 		if opts.OnRedactor != nil {
@@ -165,7 +165,13 @@ func Run(ctx context.Context, opts Options) *output.Run {
 			r := &res.Machines[i]
 			for _, m := range machines {
 				if m.Name == r.Name {
-					r.Warnings = append(r.Warnings, publicSecrets(secretList, publicFacts(m, r.Facts))...)
+					text := append(shownFacts(m, r.Facts), shownPaths(opts.Project, local.Home, opts.LogDir)...)
+					for _, t := range r.Tasks {
+						if name, ok := strings.CutPrefix(t.Group, "bundle "); ok {
+							text = append(text, shown{"a bundle name", name})
+						}
+					}
+					r.Warnings = append(r.Warnings, shownSecrets(secretList, redactor, text)...)
 				}
 			}
 		}
@@ -175,7 +181,7 @@ func Run(ctx context.Context, opts Options) *output.Run {
 		opts.Reporter.Step("reading the secrets")
 		src, err := loadSecrets(ctx, sec, opts.Project.Base, opts.RefreshSecrets, false)
 		// Hide the credentials also when the read failed.
-		addSecrets(src.values(), local)
+		addSecrets(src.values(), output.Known{})
 		if err != nil {
 			return fail(err)
 		}
@@ -209,6 +215,15 @@ func Run(ctx context.Context, opts Options) *output.Run {
 	if len(machines) == 0 {
 		return fail(errors.New("the config has no machines"))
 	}
+	// Only the machines of this run: FAM does not show the others, so it cannot warn about them.
+	var names output.Known
+	for _, m := range machines {
+		names.Names = append(names.Names, m.Name)
+		if !m.IsCockpit() {
+			names.Names = append(names.Names, m.User, m.Address)
+		}
+	}
+	addSecrets(nil, names)
 
 	// 2-7 for each machine. Machines run in parallel unless --serial.
 	runs := make([]*machineRun, len(machines))
@@ -280,7 +295,7 @@ func setError(r *output.MachineResult, err error) {
 	}
 }
 
-func runMachine(ctx context.Context, opts Options, mr *machineRun, cockpitFacts facts.Facts, secretList []secrets.Secret, addSecrets func([]string, facts.Facts), evalSpec evalSpecFunc) {
+func runMachine(ctx context.Context, opts Options, mr *machineRun, cockpitFacts facts.Facts, secretList []secrets.Secret, addSecrets func([]string, output.Known), evalSpec evalSpecFunc) {
 	m := mr.m
 	var t transport.Transport
 	if m.IsCockpit() {
@@ -380,7 +395,7 @@ func runMachine(ctx context.Context, opts Options, mr *machineRun, cockpitFacts 
 			oldValues = append(oldValues, s.Value)
 		}
 	}
-	addSecrets(oldValues, f)
+	addSecrets(oldValues, output.Known{Paths: []string{f.Home}, Names: []string{f.User, f.Hostname}})
 
 	// 3. Evaluate Pkl for this machine (or reuse the verified speculative evaluation).
 	var spec *config.Spec

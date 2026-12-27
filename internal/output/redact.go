@@ -1,6 +1,7 @@
 package output
 
 import (
+	"path"
 	"sort"
 	"strings"
 	"unicode"
@@ -47,7 +48,12 @@ func NewRedactor(values []string, known Known) *Redactor {
 		}
 	}
 	sort.Slice(vs, func(i, j int) bool { return len(vs[i]) > len(vs[j]) })
-	r := &Redactor{known: known}
+	r := &Redactor{known: Known{Names: known.Names}}
+	for _, p := range known.Paths {
+		if p != "" {
+			r.known.Paths = append(r.known.Paths, path.Clean(p)) // $HOME can end with a slash.
+		}
+	}
 	var pairs []string
 	for _, v := range vs {
 		if strings.TrimSpace(v) == "" {
@@ -79,7 +85,7 @@ func (r *Redactor) Detail(s string) string {
 	if r == nil || r.r == nil {
 		return s
 	}
-	return r.replace(s, spans(s, r.known.Paths), false)
+	return r.replace(s, spans(s, r.known.Paths, partEnd), false)
 }
 
 // Name hides the secret values in the name of a task or a unit: the config can read a secret
@@ -88,7 +94,7 @@ func (r *Redactor) Name(s string) string {
 	if r == nil || r.r == nil {
 		return s
 	}
-	return r.replace(s, append(spans(s, r.known.Paths), spans(s, r.known.Names)...), true)
+	return r.replace(s, append(spans(s, r.known.Paths, partEnd), spans(s, r.known.Names, wordEnd)...), true)
 }
 
 // span is the part s[from:to] of a text.
@@ -125,8 +131,9 @@ next:
 	return b.String()
 }
 
-// spans finds the texts in s as full words: no letter or digit comes before or after them.
-func spans(s string, texts []string) []span {
+// spans finds the texts in s: no letter or digit comes before them, and end accepts the rest of s
+// after them.
+func spans(s string, texts []string, end func(rest string) bool) []span {
 	var out []span
 	for _, t := range texts {
 		if t == "" {
@@ -139,14 +146,25 @@ func spans(s string, texts []string) []span {
 			}
 			from, to := i+j, i+j+len(t)
 			before, _ := utf8.DecodeLastRuneInString(s[:from])
-			after, _ := utf8.DecodeRuneInString(s[to:])
-			if !word(before) && !word(after) {
+			if !word(before) && end(s[to:]) {
 				out = append(out, span{from, to})
 			}
 			i = from + 1
 		}
 	}
 	return out
+}
+
+// wordEnd is true when rest does not continue a word.
+func wordEnd(rest string) bool {
+	r, _ := utf8.DecodeRuneInString(rest)
+	return !word(r)
+}
+
+// partEnd is true when rest does not continue the last part of a path: /home/me is not a part of
+// /home/me_old.
+func partEnd(rest string) bool {
+	return rest == "" || strings.ContainsRune("/ \t\r\n:;,\"'`)]}<>|&", rune(rest[0]))
 }
 
 func word(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }

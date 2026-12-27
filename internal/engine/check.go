@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/user"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -143,19 +144,6 @@ func CheckProject(ctx context.Context, project *Project) (result CheckResult) {
 			add("error", sourceFile(sec, project.ConfigPath), err)
 		}
 	}
-	for _, m := range machines {
-		var f *facts.Facts
-		if m.IsCockpit() {
-			f = &facts.Facts{Home: home}
-			f.Hostname, _ = os.Hostname()
-			if u, err := user.Current(); err == nil {
-				f.User = u.Username
-			}
-		}
-		for _, message := range publicSecrets(list, publicFacts(m, f)) {
-			addProblem(Problem{Severity: "warning", File: project.ConfigPath, Message: message})
-		}
-	}
 	if len(machines) == 0 {
 		add("error", project.ConfigPath, fmt.Errorf("the config has no machines"))
 		machines = []config.Machine{{Name: "check", Cockpit: true}}
@@ -171,7 +159,8 @@ func CheckProject(ctx context.Context, project *Project) (result CheckResult) {
 		}
 	}
 	type evalOut struct {
-		errs []error
+		errs    []error
+		bundles []shown
 	}
 	outs := make([]evalOut, len(jobs))
 	var wg sync.WaitGroup
@@ -209,6 +198,9 @@ func CheckProject(ctx context.Context, project *Project) (result CheckResult) {
 				outs[idx].errs = []error{err}
 				return
 			}
+			for _, u := range spec.Bundles {
+				outs[idx].bundles = append(outs[idx].bundles, shown{"a bundle name", u.Bundle.Name})
+			}
 			if secretsOK {
 				for _, message := range missingSecrets(spec, list) {
 					errs = append(errs, errors.New(message))
@@ -222,6 +214,25 @@ func CheckProject(ctx context.Context, project *Project) (result CheckResult) {
 		}()
 	}
 	wg.Wait()
+	text := shownPaths(project, home, "")
+	for _, m := range result.Machines {
+		var f *facts.Facts
+		if m.IsCockpit() {
+			// Only the facts that need no command.
+			f = &facts.Facts{Home: home, OS: runtime.GOOS, Arch: runtime.GOARCH, Shell: os.Getenv("SHELL")}
+			f.Hostname, _ = os.Hostname()
+			if u, err := user.Current(); err == nil {
+				f.User = u.Username
+			}
+		}
+		text = append(text, shownFacts(m, f)...)
+	}
+	for _, o := range outs {
+		text = append(text, o.bundles...)
+	}
+	for _, message := range shownSecrets(list, redactor, text) {
+		addProblem(Problem{Severity: "warning", File: project.ConfigPath, Message: message})
+	}
 	for _, o := range outs {
 		for _, err := range o.errs {
 			add("error", project.ConfigPath, err)
@@ -252,24 +263,52 @@ func missingSecrets(spec *config.Spec, list []secrets.Secret) []string {
 	return messages
 }
 
-// publicFacts are the facts of a machine that FAM shows by design. f can be nil.
-func publicFacts(m config.Machine, f *facts.Facts) []string {
-	out := append([]string{m.Name, m.User, m.Address, m.Target()}, m.Tags...)
+// shown is text that FAM shows as it is, also when it contains a secret. kind names the field.
+type shown struct{ kind, text string }
+
+// shownFacts are the facts of a machine that FAM shows. f can be nil.
+func shownFacts(m config.Machine, f *facts.Facts) []shown {
+	out := []shown{{"a machine name", m.Name}}
+	if !m.IsCockpit() {
+		out = append(out, shown{"an SSH target", m.Target()})
+	}
+	for _, t := range m.Tags {
+		out = append(out, shown{"a tag", t})
+	}
 	if f != nil {
-		out = append(out, f.User, f.Home, f.Hostname, f.OS, f.Distro, f.DistroVersion, f.Arch, f.Libc, f.Init, f.Shell)
+		out = append(out, shown{"a user name", f.User}, shown{"a home directory", f.Home}, shown{"a hostname", f.Hostname}, shown{"a shell", f.Shell})
+		for _, t := range []string{f.OS, f.Distro, f.DistroVersion, f.Arch, f.Libc, f.Init} {
+			out = append(out, shown{"a system fact", t})
+		}
 	}
 	return out
 }
 
-// publicSecrets warns about each secret with the same value as a public fact. The warning names
-// the secret, but not the fact: the fact is the value.
-func publicSecrets(list []secrets.Secret, public []string) []string {
+// shownPaths are the paths on this computer that FAM shows. logDir can be "".
+func shownPaths(p *Project, home, logDir string) []shown {
+	return []shown{{"a home directory", home}, {"the project path", p.Base}, {"the project path", p.ConfigPath}, {"the run log path", logDir}}
+}
+
+// shownSecrets warns about each secret with a value in text that FAM shows. The warning gives
+// the name of the secret and the kind of the text, never the value. A name can contain the value
+// of another secret, so FAM hides the values in it.
+func shownSecrets(list []secrets.Secret, rd *output.Redactor, text []shown) []string {
 	var messages []string
 	for _, s := range list {
-		if v := strings.TrimSpace(s.Value); v != "" && slices.Contains(public, v) {
-			messages = append(messages, fmt.Sprintf("the value of secret %s is also public text, for example a user name, a hostname, or a tag. "+
-				"FAM shows that text for the machine, and hides it in script output and errors. "+
-				"If the value is not a secret, move it to the `env` of a bundle. If it is a secret, change it", s.Name))
+		v := strings.TrimSpace(s.Value)
+		if v == "" {
+			continue
+		}
+		var kinds []string
+		for _, t := range text {
+			if strings.Contains(t.text, v) && !slices.Contains(kinds, t.kind) {
+				kinds = append(kinds, t.kind)
+			}
+		}
+		if len(kinds) > 0 {
+			messages = append(messages, fmt.Sprintf("the value of secret %s is in text that FAM shows as it is: %s. "+
+				"FAM hides the value in script output and errors, but not there. If the value is not a secret, move it to the `env` of a bundle. "+
+				"If it is a secret, change it and keep it out of that text", rd.String(s.Name), strings.Join(kinds, ", ")))
 		}
 	}
 	return messages

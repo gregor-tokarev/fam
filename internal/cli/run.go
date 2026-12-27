@@ -91,6 +91,7 @@ func runMode(cmd *cobra.Command, opts *Options, mode engine.Mode) error {
 			}
 		}()
 		eo.Observer = log.Observer()
+		eo.LogDir = filepath.Dir(log.Path())
 		eo.OnRedactor = log.SetRedactor
 	} else {
 		fmt.Fprintf(os.Stderr, "fam: no run log: %v\n", logErr)

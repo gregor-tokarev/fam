@@ -205,11 +205,15 @@ A secret can have the same value as normal text, for example the user name. What
 | Script output, errors, and the commands, output, and errors in the run log | FAM hides every match, also inside a path. |
 | Task details, verify names, and the labels in the progress and the run log (each can hold a line of a script or its output) | FAM hides every match, except a part of the home directory or of the project base. |
 | Task names and units | As task details. The user, hostname, address, and name of a machine also stay readable. |
-| The path of the run log, the facts, machine names, SSH targets, tags, and bundle names | FAM shows them as they are. |
+| The path of the run log, the project path, the facts, machine names, SSH targets, tags, and bundle names | FAM shows them as they are, also when they contain a secret. |
 
-A value that starts in the home directory and is longer than it, for example `me/key.json` in `/home/me/key.json`, is hidden everywhere in the first three rows.
+So do not build a machine name, an SSH target, a tag, a bundle name, or a folder name from a secret.
 
-`fam check`, `fam plan`, and `fam apply` warn when the value of a secret is the same as a public fact of a machine: its name, user, address, home, hostname, shell, system, or a tag. `fam check` knows only the facts in the config and the facts of the cockpit. The warning names the secret, not the fact. Such a value is usually not a secret: move it to the `env` of a bundle. If it is a secret, for example a password that is the user name, change it.
+The home directory and the project base stay readable only as full paths: `/home/me` is not a part of `/home/me_old`. FAM hides a value that starts in such a path and goes on after its end, for example `me/key.json` in `/home/me/key.json`, in the first three rows. When the project is in the home directory, the end is the end of the project base.
+
+`fam check`, `fam plan`, and `fam apply` warn when the value of a secret is in text of the last row, as the full text or as a part of it. The warning gives the name of the secret and the kind of the text, for example "a user name", not the value. It is about the current secrets, not about old values on a machine. Such a value is usually not a secret: move it to the `env` of a bundle. If it is a secret, change it and keep it out of that text.
+
+`fam check` knows less than `fam plan`: the config, the project path, and these facts of the cockpit: user, home, hostname, operating system, architecture, and the shell in `$SHELL`. It does not know the facts of workers or the path of the run log.
 
 ### Infisical
 
