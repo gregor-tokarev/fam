@@ -171,17 +171,22 @@ func (l *Local) ReadFile(ctx context.Context, path string, sudo bool) ([]byte, b
 	if sudo {
 		return l.files.ReadFile(ctx, path, true)
 	}
-	data, info, err := l.ReadFileInfo(ctx, path, false)
-	return data, info.Exists, err
+	data, info, err := l.ReadFileInfo(ctx, path, false, ReadOpts{})
+	return data, info.Exists, regular(path, info, err)
 }
 
-// ReadFileInfo overrides files.ReadFileInfo with native Go filesystem calls when sudo is false.
-func (l *Local) ReadFileInfo(ctx context.Context, path string, sudo bool) ([]byte, FileInfo, error) {
-	if sudo {
-		return l.files.ReadFileInfo(ctx, path, true)
+// ReadFileInfo overrides files.ReadFileInfo with native Go filesystem calls when sudo is false and
+// path is not a link.
+func (l *Local) ReadFileInfo(ctx context.Context, path string, sudo bool, opts ReadOpts) ([]byte, FileInfo, error) {
+	st, lerr := os.Lstat(path)
+	if sudo || lerr == nil && st.Mode()&os.ModeSymlink != 0 {
+		return l.files.ReadFileInfo(ctx, path, sudo, opts)
 	}
 	start := time.Now()
 	data, info, err := localReadFileInfo(path)
+	if info.Exists && err == nil {
+		info.Peer = localPeer(path, opts.Peers)
+	}
 	l.observe(Cmd{Label: "read " + path, Secret: true}, Result{Duration: time.Since(start)}, err)
 	return data, info, err
 }
@@ -266,29 +271,39 @@ func localReadFileInfo(p string) ([]byte, FileInfo, error) {
 	st, err := os.Stat(p)
 	if err != nil {
 		if isNotExistOrNotDir(err) {
-			// Check for a dangling symlink.
-			if _, lerr := os.Lstat(p); lerr == nil {
-				return nil, FileInfo{Exists: true}, fmt.Errorf("%s exists and is not a regular file", p)
-			}
 			return nil, FileInfo{}, nil
 		}
 		return nil, FileInfo{}, fmt.Errorf("read %s: %w", p, err)
 	}
 	if !st.Mode().IsRegular() {
-		return nil, FileInfo{Exists: true}, fmt.Errorf("%s exists and is not a regular file", p)
+		return nil, FileInfo{Exists: true}, notRegular(p)
 	}
 	data, err := os.ReadFile(p)
 	if err != nil {
 		return nil, FileInfo{}, fmt.Errorf("read %s: %w", p, err)
 	}
 	fi := FileInfo{Exists: true, Type: "file", Mode: st.Mode().Perm()}
-	if linfo, lerr := os.Lstat(p); lerr == nil && linfo.Mode()&os.ModeSymlink != 0 {
-		fi.Type = "link"
-		fi.Mode = 0
-	}
 	sum := sha256.Sum256(data)
 	fi.SHA256 = hex.EncodeToString(sum[:])
 	return data, fi, nil
+}
+
+// localPeer returns the first peer that is or leads to the file p. Two hard links do not count: they
+// are separate files after FAM writes one of them.
+func localPeer(p string, peers []string) string {
+	if len(peers) == 0 {
+		return ""
+	}
+	real, err := filepath.EvalSymlinks(p)
+	if err != nil {
+		return ""
+	}
+	for _, q := range peers {
+		if r, err := filepath.EvalSymlinks(q); err == nil && r == real {
+			return q
+		}
+	}
+	return ""
 }
 
 func localWriteFile(p string, data []byte, mode os.FileMode) error {

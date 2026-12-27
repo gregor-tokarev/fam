@@ -24,6 +24,21 @@ type FileInfo struct {
 	// file with another digest than it wants. Data stays nil when Size is more than MaxContent.
 	Size int64
 	Data []byte
+
+	// Only ReadFileInfo sets the fields below. For a link, Mode is then the mode of Real.
+
+	// Leads is what a link leads to, after all links: "file", "unreadable" (a file), "dir", "other",
+	// "missing", or "loop".
+	Leads string
+	// Real is the file at the end of the links, without links in its path.
+	Real string
+	// Blocked tells why FAM cannot write Real with the same mode and owner: "file" (no write
+	// access), "dir" (no write access to its folder), or "owner" (of another user or group).
+	Blocked string
+	// Outside is true when Real is not in ReadOpts.Home.
+	Outside bool
+	// Peer is the first of ReadOpts.Peers that leads to the same file, or is the same path.
+	Peer string
 }
 
 // MaxContent is the size of the largest file that StatContent reads.
@@ -39,10 +54,14 @@ type files struct {
 func (f *files) SetOS(goos string) { f.os = goos }
 
 func (f *files) modeCmd(p string) string {
+	return f.statCmd("%a", "%Lp", p)
+}
+
+func (f *files) statCmd(gnu, bsd, p string) string {
 	if f.os == "darwin" {
-		return "stat -f %Lp " + p
+		return "stat -f " + Quote(bsd) + " " + p
 	}
-	return "stat -c %a " + p
+	return "stat -c " + Quote(gnu) + " " + p
 }
 
 // SHA256Cmd returns the command that prints the SHA-256 of stdin.
@@ -77,51 +96,188 @@ exit 3`, q)
 	}
 }
 
-// ReadFileInfo reads a regular file and its permission bits in a single command.
-func (f *files) ReadFileInfo(ctx context.Context, path string, sudo bool) (data []byte, info FileInfo, err error) {
-	q := Quote(path)
-	script := fmt.Sprintf(`p=%[1]s
-if [ -f "$p" ]; then
-  if [ -L "$p" ]; then
-    echo "FAM_META:link:0"
-  else
-    m=$(%[2]s) || exit 5
-    echo "FAM_META:file:$m"
-  fi
+// ReadOpts are paths that ReadFileInfo compares with the file, after it follows all links.
+type ReadOpts struct {
+	// Home sets FileInfo.Outside. "" compares nothing.
+	Home string
+	// Peers sets FileInfo.Peer.
+	Peers []string
+}
+
+// linkFunctions follow links in a POSIX shell: `readlink -f` is not on each macOS version.
+// real sets f to the file at the end of the links of $1, without links in its path. Its exit code
+// is 2 for a loop, and 1 for a folder that does not exist or that FAM cannot see.
+const linkFunctions = `real() {
+  f=$1; n=0
+  while [ -L "$f" ]; do
+    n=$((n+1)); [ $n -le 40 ] || return 2
+    l=$(readlink -- "$f") || return 1
+    case $l in /*) f=$l ;; *) f=$(dirname -- "$f")/$l ;; esac
+  done
+  d=$(cd -P -- "$(dirname -- "$f")" 2>/dev/null && pwd -P) || return 1
+  f=${d%/}/$(basename -- "$f")
+}
+`
+
+// ReadFileInfo reads a regular file and its FileInfo in a single command. For a link that leads to
+// something else, data is nil and FileInfo.Leads tells what it is.
+func (f *files) ReadFileInfo(ctx context.Context, path string, sudo bool, opts ReadOpts) (data []byte, info FileInfo, err error) {
+	var peers strings.Builder
+	for i, q := range opts.Peers {
+		fmt.Fprintf(&peers, "peer %d %s\n", i, Quote(q))
+	}
+	script := linkFunctions + fmt.Sprintf(`p=%[1]s; h=%[2]s
+peer() {
+  # Two names of one file are not enough: a hard link becomes a separate file when FAM writes it.
+  if [ -z "$same" ] && [ "$2" -ef "$p" ] && real "$2" && [ "$f" = "$r" ]; then same=$1; echo "peer=$1"; fi
+}
+meta() {
+  m=$(%[3]s) || exit 5
+  printf 'mode=%%s\n' "$m"
+  same=
+  %[5]s
+  echo data=
   exec cat -- "$p"
-elif [ -e "$p" ] || [ -L "$p" ]; then
+}
+if [ -L "$p" ]; then
+  echo type=link
+  printf 'target=%%s\n' "$(readlink -- "$p")"
+  c=0; real "$p" || c=$?
+  if [ $c = 2 ]; then echo leads=loop; exit 0; fi
+  if [ $c != 0 ] || [ ! -e "$p" ]; then echo leads=missing; exit 0; fi
+  if [ -d "$p" ]; then echo leads=dir; exit 0; fi
+  if [ ! -f "$p" ]; then echo leads=other; exit 0; fi
+  if [ ! -r "$p" ]; then echo leads=unreadable; exit 0; fi
+  r=$f
+  echo leads=file
+  printf 'real=%%s\n' "$r"
+  if [ -n "$h" ]; then
+    h=$(cd -P -- "$h" && pwd -P) || exit 5
+    case $r in "${h%%/}"/*) ;; *) echo outside=yes ;; esac
+  fi
+  u=$(id -u)
+  o=$(%[4]s) || exit 5
+  if [ ! -w "$r" ]; then echo blocked=file
+  elif [ ! -w "$d" ] || [ ! -x "$d" ]; then echo blocked=dir
+  elif [ "$u" != 0 ]; then
+    if [ "${o%%%% *}" != "$u" ]; then echo blocked=owner
+    else case " $(id -G) " in *" ${o#* } "*) ;; *) echo blocked=owner ;; esac
+    fi
+  fi
+  meta
+elif [ -f "$p" ]; then
+  echo type=file
+  %[6]s
+  meta
+elif [ -e "$p" ]; then
   exit 4
 fi
 d=$(dirname -- "$p")
 while [ ! -e "$d" ] && [ "$d" != / ]; do d=$(dirname -- "$d"); done
 if [ -d "$d" ] && [ ! -x "$d" ]; then echo "cannot look into $d: permission denied" >&2; exit 5; fi
-exit 3`, q, f.modeCmd(`"$p"`))
+exit 3`, Quote(path), Quote(opts.Home), f.statCmd("%a", "%Lp", `"$r"`), f.statCmd("%u %g", "%u %g", `"$r"`),
+		strings.ReplaceAll(strings.TrimSpace(peers.String()+":"), "\n", "\n  "),
+		map[bool]string{true: `real "$p" || exit 5; r=$f`, false: "r=$p"}[len(opts.Peers) > 0])
 	r, err := f.run(ctx, Cmd{Script: script, Sudo: sudo, Label: "read " + path, Secret: true})
 	if err != nil {
 		return nil, FileInfo{}, err
 	}
 	switch r.Code {
 	case 0:
-		head, body, ok := strings.Cut(string(r.Stdout), "\n")
-		if !ok || !strings.HasPrefix(head, "FAM_META:") {
-			return nil, FileInfo{}, fmt.Errorf("read %s: malformed metadata", path)
-		}
-		parts := strings.SplitN(strings.TrimPrefix(head, "FAM_META:"), ":", 2)
-		if len(parts) != 2 {
-			return nil, FileInfo{}, fmt.Errorf("read %s: malformed metadata", path)
-		}
-		fi := FileInfo{Exists: true, Type: parts[0]}
-		if n, err := strconv.ParseUint(strings.TrimSpace(parts[1]), 8, 32); err == nil {
-			fi.Mode = os.FileMode(n)
-		}
-		return []byte(body), fi, nil
+		return parseFileInfo(path, r.Stdout, opts)
 	case 3:
 		return nil, FileInfo{}, nil
 	case 4:
-		return nil, FileInfo{Exists: true}, fmt.Errorf("%s exists and is not a regular file", path)
+		return nil, FileInfo{Exists: true}, notRegular(path)
 	default:
 		return nil, FileInfo{}, fmt.Errorf("read %s: exit code %d: %s", path, r.Code, r.Err())
 	}
+}
+
+func parseFileInfo(path string, out []byte, opts ReadOpts) (data []byte, fi FileInfo, err error) {
+	fi.Exists = true
+	for {
+		line, rest, _ := bytes.Cut(out, []byte("\n"))
+		k, v, ok := strings.Cut(string(line), "=")
+		if !ok {
+			break
+		}
+		out = rest
+		switch k {
+		case "type":
+			fi.Type = v
+		case "target":
+			fi.Target = v
+		case "leads":
+			fi.Leads = v
+		case "real":
+			fi.Real = v
+		case "blocked":
+			fi.Blocked = v
+		case "outside":
+			fi.Outside = true
+		case "mode":
+			if n, err := strconv.ParseUint(strings.TrimSpace(v), 8, 32); err == nil {
+				fi.Mode = os.FileMode(n)
+			}
+		case "peer":
+			if n, err := strconv.Atoi(v); err == nil && n >= 0 && n < len(opts.Peers) {
+				fi.Peer = opts.Peers[n]
+			}
+		case "data":
+			return append([]byte{}, out...), fi, nil
+		}
+	}
+	if fi.Type != "link" || fi.Leads == "" || fi.Leads == "file" {
+		return nil, FileInfo{}, fmt.Errorf("read %s: malformed metadata", path)
+	}
+	return nil, fi, nil
+}
+
+func notRegular(path string) error {
+	return fmt.Errorf("%s exists and is not a regular file", path)
+}
+
+// regular makes ReadFile fail for a link that does not lead to a regular file.
+func regular(path string, fi FileInfo, err error) error {
+	if err == nil && fi.Leads != "" && fi.Leads != "file" {
+		return notRegular(path)
+	}
+	return err
+}
+
+// WriteLinked writes data to the file that the link path leads to. fi is the result of
+// ReadFileInfo. The link stays, and the file keeps its mode and owner. Like WriteFile, it writes a
+// temporary file in the same directory, then renames it. After an error, nothing changed.
+func (f *files) WriteLinked(ctx context.Context, path string, fi FileInfo, data []byte, sudo bool) error {
+	script := func(source string) string {
+		return fmt.Sprintf(`set -e
+s=%[4]s; t=
+trap '[ -z "$t$s" ] || rm -f -- ${t:+"$t"} ${s:+"$s"}' EXIT
+p=%[1]s; f=%[2]s
+if [ ! -L "$p" ] || [ ! -f "$f" ] || [ -L "$f" ] || [ ! "$p" -ef "$f" ]; then
+  echo "the link leads to another file now. FAM changed nothing" >&2; exit 1
+fi
+t=$(mktemp "$(dirname -- "$f")/.fam-tmp.XXXXXX")
+cp -p -- "$f" "$t"
+cat ${s:+-- "$s"} > "$t"
+if [ "$(%[3]s "$t")" != "$(%[3]s "$f")" ]; then
+  echo "FAM cannot keep the mode and the owner of $f. FAM changed nothing" >&2; exit 1
+fi
+mv -f -- "$t" "$f"
+t=`, Quote(path), Quote(fi.Real), strings.TrimSpace(f.statCmd("%a %u %g", "%Lp %u %g", "")), source)
+	}
+	label := "write " + path + " (" + fi.Real + ")"
+	if !sudo {
+		r, err := f.run(ctx, Cmd{Script: script(""), Stdin: data, Label: label})
+		if err == nil && r.Code != 0 {
+			err = fmt.Errorf("write %s: exit code %d: %s", path, r.Code, r.Err())
+		}
+		return err
+	}
+	return f.withStage(ctx, path, data, func(stage string) (Result, error) {
+		return f.run(ctx, Cmd{Script: script(Quote(stage)), Sudo: true, Label: label})
+	})
 }
 
 // WriteFile writes data to path atomically: a temporary file in the same directory, then a rename.
@@ -149,16 +305,8 @@ trap - EXIT`, q, m)
 		}
 		return nil
 	}
-	// sudo cannot read stdin: write a temporary file as the user first.
-	r, err := f.run(ctx, Cmd{Script: `set -e; t=$(mktemp "${TMPDIR:-/tmp}/fam-stage.XXXXXX"); cat > "$t"; echo "$t"`, Stdin: data, Label: "stage " + path})
-	if err != nil {
-		return err
-	}
-	if r.Code != 0 {
-		return fmt.Errorf("stage %s: exit code %d: %s", path, r.Code, r.Err())
-	}
-	stage := r.Out()
-	script := fmt.Sprintf(`set -e
+	return f.withStage(ctx, path, data, func(stage string) (Result, error) {
+		return f.run(ctx, Cmd{Sudo: true, Label: "write " + path, Script: fmt.Sprintf(`set -e
 s=%[3]s
 trap 'rm -f -- "$s"' EXIT
 p=%[1]s
@@ -167,8 +315,22 @@ mkdir -p -- "$d"
 t=$(mktemp "$d/.fam-tmp.XXXXXX")
 cat -- "$s" > "$t"
 chmod %[2]s "$t"
-mv -f -- "$t" "$p"`, q, m, Quote(stage))
-	r, err = f.run(ctx, Cmd{Script: script, Sudo: true, Label: "write " + path})
+mv -f -- "$t" "$p"`, q, m, Quote(stage))})
+	})
+}
+
+// withStage writes data to a temporary file as the user, because sudo cannot read stdin. write then
+// runs with sudo and removes that file.
+func (f *files) withStage(ctx context.Context, path string, data []byte, write func(stage string) (Result, error)) error {
+	r, err := f.run(ctx, Cmd{Script: `set -e; t=$(mktemp "${TMPDIR:-/tmp}/fam-stage.XXXXXX"); cat > "$t"; echo "$t"`, Stdin: data, Label: "stage " + path})
+	if err != nil {
+		return err
+	}
+	if r.Code != 0 {
+		return fmt.Errorf("stage %s: exit code %d: %s", path, r.Code, r.Err())
+	}
+	stage := r.Out()
+	r, err = write(stage)
 	if err != nil {
 		return err
 	}

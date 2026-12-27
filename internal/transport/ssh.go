@@ -809,22 +809,23 @@ func (s *SSH) ReadFile(ctx context.Context, path string, sudo bool) ([]byte, boo
 	if s.getWire() == nil {
 		return s.files.ReadFile(ctx, path, sudo)
 	}
-	data, info, err := s.ReadFileInfo(ctx, path, sudo)
-	return data, info.Exists, err
+	data, info, err := s.ReadFileInfo(ctx, path, sudo, ReadOpts{})
+	return data, info.Exists, regular(path, info, err)
 }
 
 // ReadFileInfo overrides files.ReadFileInfo to read content + mode in a single RPC.
-func (s *SSH) ReadFileInfo(ctx context.Context, path string, sudo bool) ([]byte, FileInfo, error) {
+func (s *SSH) ReadFileInfo(ctx context.Context, path string, sudo bool, opts ReadOpts) ([]byte, FileInfo, error) {
 	w := s.getWire()
 	if w == nil {
-		return s.files.ReadFileInfo(ctx, path, sudo)
+		return s.files.ReadFileInfo(ctx, path, sudo, opts)
 	}
 	start := time.Now()
-	resp, hit, err := s.lookupSpec(ctx, SpecKeyRead(sudo, path))
+	key := SpecKeyRead(sudo, path, opts)
+	resp, hit, err := s.lookupSpec(ctx, key)
 	if !hit {
-		resp, err = w.Call(ctx, WireReq{Op: "read", Path: path, Sudo: sudo})
+		resp, err = w.Call(ctx, WireReq{Op: "read", Path: path, Sudo: sudo, Home: opts.Home, Peers: opts.Peers})
 	}
-	recordRead(ctx, SpecReq{Key: SpecKeyRead(sudo, path), Op: "read", Path: path, Sudo: sudo}, resp.Tag)
+	recordRead(ctx, SpecReq{Key: key, Op: "read", Path: path, Sudo: sudo, Home: opts.Home, Peers: opts.Peers}, resp.Tag)
 	if err != nil {
 		s.observe(Cmd{Label: "read " + path, Sudo: sudo, Secret: true}, Result{Duration: time.Since(start)}, err)
 		return nil, FileInfo{}, err
@@ -836,7 +837,11 @@ func (s *SSH) ReadFileInfo(ctx context.Context, path string, sudo bool) ([]byte,
 		return nil, FileInfo{}, err
 	}
 	if resp.NotRegular {
-		err = fmt.Errorf("%s exists and is not a regular file", path)
+		if resp.Leads != "" {
+			s.observe(Cmd{Label: "read " + path, Sudo: sudo, Secret: true}, Result{Duration: dur}, nil)
+			return nil, decodeFileInfo(resp), nil
+		}
+		err = notRegular(path)
 		s.observe(Cmd{Label: "read " + path, Sudo: sudo, Secret: true}, Result{Code: 4, Duration: dur}, err)
 		return nil, FileInfo{Exists: true}, err
 	}

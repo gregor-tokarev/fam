@@ -505,12 +505,15 @@ func (t *MergeTask) compute(ctx context.Context, env *Env) (out []byte, keys []s
 		if fi, err = env.T.Stat(ctx, p, t.sudo); err != nil {
 			return nil, nil, fi, 0, false, nil, err
 		}
-		if fi.Exists && fi.Type != "file" {
+		if fi.Exists && fi.Type != "file" && fi.Type != "link" {
 			t.orphan.leave("it is not the file that FAM changed")
 			return nil, nil, fi, 0, false, nil, nil
 		}
 	}
-	data, fi, err := env.T.ReadFileInfo(ctx, p, t.sudo)
+	data, fi, err := env.T.ReadFileInfo(ctx, p, t.sudo, env.linkOpts(p))
+	if err == nil {
+		err = deadLink(p, fi)
+	}
 	if err != nil {
 		return nil, nil, transport.FileInfo{}, 0, false, nil, err
 	}
@@ -520,6 +523,9 @@ func (t *MergeTask) compute(ctx context.Context, env *Env) (out []byte, keys []s
 	}
 	doc, lossy, err := t.parse(p, data)
 	if err != nil {
+		if lerr := lockedLink(p, fi); lerr != nil {
+			err = lerr // a conflict stops the apply before other tasks change the machine
+		}
 		return nil, nil, transport.FileInfo{}, 0, false, nil, err
 	}
 	var before, after []string
@@ -556,6 +562,9 @@ func (t *MergeTask) compute(ctx context.Context, env *Env) (out []byte, keys []s
 	if env.Diff {
 		keyLines(doc, shown, "", &after)
 		diff = linesDiff(before, after, -1)
+	}
+	if err := lockedLink(p, fi); err != nil {
+		return nil, nil, transport.FileInfo{}, 0, false, nil, err
 	}
 	switch t.Format {
 	case "json", "json-comments", "jsonc":
@@ -595,7 +604,7 @@ func (t *MergeTask) parse(p string, data []byte) (doc *omap, lossy bool, err err
 }
 
 func (t *MergeTask) specReqs(env *Env) []transport.SpecReq {
-	return []transport.SpecReq{specRead(t.sudo, env.Path(t.Path))}
+	return []transport.SpecReq{specRead(t.sudo, env.Path(t.Path), env.linkOpts(env.Path(t.Path)))}
 }
 
 // Check implements Task.
@@ -618,7 +627,7 @@ func (t *MergeTask) Check(ctx context.Context, env *Env) (Check, error) {
 		verb = "create with "
 	}
 	if lossy {
-		return Check{Status: Change, Detail: verb + strings.Join(keys, ", ") + " (removes the comments; FAM saves a copy)", Diff: diff}, nil
+		return Check{Status: Change, Detail: verb + strings.Join(keys, ", ") + inLink(fi) + " (removes the comments; FAM saves a copy)", Diff: diff}, nil
 	}
 	p := env.Path(t.Path)
 	var plan *PrimPlan
@@ -632,12 +641,12 @@ func (t *MergeTask) Check(ctx context.Context, env *Env) (Check, error) {
 			}
 		}
 	}
-	return Check{Status: Change, Detail: verb + strings.Join(keys, ", "), Plan: plan, Diff: diff}, nil
+	return Check{Status: Change, Detail: verb + strings.Join(keys, ", ") + inLink(fi), Plan: plan, Diff: diff}, nil
 }
 
 // Apply implements Task.
 func (t *MergeTask) Apply(ctx context.Context, env *Env) (string, error) {
-	out, keys, _, mode, lossy, _, err := t.compute(ctx, env)
+	out, keys, fi, mode, lossy, _, err := t.compute(ctx, env)
 	if err != nil {
 		return "", err
 	}
@@ -646,13 +655,20 @@ func (t *MergeTask) Apply(ctx context.Context, env *Env) (string, error) {
 	}
 	p, detail := env.Path(t.Path), "merged"
 	if lossy {
-		r, err := env.ShOK(ctx, fmt.Sprintf(`b=%[1]s.fam-backup-$(date +%%Y%%m%%d%%H%%M%%S); cp -p -- %[1]s "$b" && echo "$b"`, transport.Quote(p)), t.sudo, "save a copy of "+p)
+		r, err := env.ShOK(ctx, fmt.Sprintf(`p=%s; b="$p.fam-backup-$(date +%%Y%%m%%d%%H%%M%%S)"
+while [ -e "$b" ] || [ -L "$b" ]; do b="$b-1"; done # keep an earlier copy
+cp -p -- "$p" "$b" && echo "$b"`, transport.Quote(p)), t.sudo, "save a copy of "+p)
 		if err != nil {
 			return "", sudoHint(err, t.sudo, "merge")
 		}
 		detail = "merged without the comments (they are in " + r.Out() + ")"
 	}
-	if err := env.T.WriteFile(ctx, p, out, mode, t.sudo); err != nil {
+	if fi.Type == "link" {
+		err = env.T.WriteLinked(ctx, p, fi, out, t.sudo)
+	} else {
+		err = env.T.WriteFile(ctx, p, out, mode, t.sudo)
+	}
+	if err != nil {
 		return "", sudoHint(err, t.sudo, "merge")
 	}
 	return detail, nil

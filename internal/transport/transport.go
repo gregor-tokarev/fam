@@ -57,8 +57,11 @@ type Transport interface {
 	Run(ctx context.Context, c Cmd) (Result, error)
 	// ReadFile reads a regular file. exists is false when the path does not exist.
 	ReadFile(ctx context.Context, path string, sudo bool) (data []byte, exists bool, err error)
-	// ReadFileInfo reads a regular file and returns its FileInfo (including Mode) in one step.
-	ReadFileInfo(ctx context.Context, path string, sudo bool) (data []byte, info FileInfo, err error)
+	// ReadFileInfo reads a regular file and returns its FileInfo (including Mode) in one step. It
+	// follows links, and it tells where a link leads.
+	ReadFileInfo(ctx context.Context, path string, sudo bool, opts ReadOpts) (data []byte, info FileInfo, err error)
+	// WriteLinked writes the file that a link leads to. The link, the mode, and the owner stay.
+	WriteLinked(ctx context.Context, path string, fi FileInfo, data []byte, sudo bool) error
 	// WriteFile writes a file atomically: a temporary file, then a rename.
 	WriteFile(ctx context.Context, path string, data []byte, mode os.FileMode, sudo bool) error
 	// Stat returns information about a path. It does not follow a symbolic link.
@@ -182,13 +185,18 @@ type SpecReq struct {
 	// Want and Limit make a "stat" also read a file with another digest, up to Limit bytes.
 	Want  string `json:"want,omitempty"`
 	Limit int64  `json:"limit,omitempty"`
+	// Home and Peers are the ReadOpts of a "read".
+	Home  string   `json:"home,omitempty"`
+	Peers []string `json:"peers,omitempty"`
 	// Tag names the result that a "same" operation expects.
 	Tag string `json:"tag,omitempty"`
 }
 
 // Canonical speculative-check lookup keys shared by engine and transport.
-func SpecKeyStat(sudo bool, path string) string   { return fmt.Sprintf("stat:%t:%s", sudo, path) }
-func SpecKeyRead(sudo bool, path string) string   { return fmt.Sprintf("read:%t:%s", sudo, path) }
+func SpecKeyStat(sudo bool, path string) string { return fmt.Sprintf("stat:%t:%s", sudo, path) }
+func SpecKeyRead(sudo bool, path string, opts ReadOpts) string {
+	return strings.Join(append([]string{fmt.Sprintf("read:%t:%s", sudo, path), opts.Home}, opts.Peers...), "\x00")
+}
 func SpecKeySkill(dir, marker string) string      { return "skill:" + dir + "\x00" + marker }
 func SpecKeyExec(sudo bool, script string) string { return fmt.Sprintf("exec:%t:%s", sudo, script) }
 

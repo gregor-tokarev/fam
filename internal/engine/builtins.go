@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"text/template"
@@ -117,6 +118,9 @@ type BlockTask struct {
 	OnlyIfExists bool
 	// Mode is the mode of a new file. The default is 0644.
 	Mode os.FileMode
+	// Peers are startup files with the same block. When Path and a peer are one file, through links,
+	// the peer decides the place of the block. Else each apply would move it.
+	Peers []string
 }
 
 // Kind implements Task.
@@ -159,15 +163,43 @@ func (t *BlockTask) want(cur []byte) []byte {
 }
 
 func (t *BlockTask) specReqs(env *Env) []transport.SpecReq {
-	return []transport.SpecReq{specRead(false, env.Path(t.Path))}
+	p := env.Path(t.Path)
+	return []transport.SpecReq{specRead(false, p, t.readOpts(env, p))}
+}
+
+func (t *BlockTask) readOpts(env *Env, p string) transport.ReadOpts {
+	opts := env.linkOpts(p)
+	for _, q := range t.Peers {
+		opts.Peers = append(opts.Peers, env.Path(q))
+	}
+	return opts
+}
+
+// read reads the file, also through a link. shared is true when a peer has the block of this file.
+func (t *BlockTask) read(ctx context.Context, env *Env) (cur []byte, fi transport.FileInfo, shared bool, err error) {
+	p := env.Path(t.Path)
+	cur, fi, err = env.T.ReadFileInfo(ctx, p, false, t.readOpts(env, p))
+	if err == nil {
+		err = deadLink(p, fi)
+	}
+	placed := *t // the task that decides the place of the block
+	placed.Top = t.Top || fi.Peer == env.Path("~/.bashrc")
+	if err == nil && !bytes.Equal(cur, placed.want(cur)) {
+		err = lockedLink(p, fi)
+	}
+	return cur, fi, fi.Peer != "", err
 }
 
 // Check implements Task.
 func (t *BlockTask) Check(ctx context.Context, env *Env) (Check, error) {
 	p := env.Path(t.Path)
-	cur, fi, err := env.T.ReadFileInfo(ctx, p, false)
+	cur, fi, shared, err := t.read(ctx, env)
 	if err != nil {
 		return Check{}, err
+	}
+	if shared {
+		i := slices.IndexFunc(t.Peers, func(q string) bool { return env.Path(q) == fi.Peer })
+		return Check{Status: Satisfied, Detail: "the same file as " + t.Peers[max(i, 0)]}, nil
 	}
 	mode := os.FileMode(0o644)
 	if t.Mode != 0 {
@@ -213,15 +245,21 @@ func (t *BlockTask) Check(ctx context.Context, env *Env) (Check, error) {
 	case blocks == t.Block:
 		diff.Note = "FAM moves its block to the " + map[bool]string{true: "start", false: "end"}[t.Top] + " of the file"
 	}
-	return Check{Status: Change, Detail: detail, Plan: plan, Diff: diff}, nil
+	return Check{Status: Change, Detail: detail + inLink(fi), Plan: plan, Diff: diff}, nil
 }
 
 // Apply implements Task.
 func (t *BlockTask) Apply(ctx context.Context, env *Env) (string, error) {
 	p := env.Path(t.Path)
-	cur, fi, err := env.T.ReadFileInfo(ctx, p, false)
+	cur, fi, shared, err := t.read(ctx, env)
 	if err != nil {
 		return "", err
+	}
+	if shared {
+		return "no change", nil
+	}
+	if fi.Type == "link" {
+		return "written", env.T.WriteLinked(ctx, p, fi, t.want(cur), false)
 	}
 	mode := os.FileMode(0o644)
 	if t.Mode != 0 {
@@ -343,12 +381,13 @@ func environmentSection(env *Env, spec *config.Spec, secretList []secrets.Secret
 	}
 	sec.Tasks = append(sec.Tasks,
 		&FileTask{base: g, Path: "~/" + envFile, Content: envScript(spec), Mode: 0o644},
-		&BlockTask{base: g, Path: "~/.zshenv", Block: loaderBlock()},
+		// ~/.bashrc is the first peer: only the start of the file works for it.
+		&BlockTask{base: g, Path: "~/.zshenv", Block: loaderBlock(), Peers: []string{"~/.bashrc"}},
 		&BlockTask{base: g, Path: "~/.bashrc", Block: loaderBlock(), Top: true},
-		&BlockTask{base: g, Path: "~/.profile", Block: loaderBlock()},
+		&BlockTask{base: g, Path: "~/.profile", Block: loaderBlock(), Peers: []string{"~/.bashrc", "~/.zshenv"}},
 		// Bash login shells read ~/.bash_profile or ~/.bash_login instead of ~/.profile when one exists.
-		&BlockTask{base: g, Path: "~/.bash_profile", Block: loaderBlock(), OnlyIfExists: true},
-		&BlockTask{base: g, Path: "~/.bash_login", Block: loaderBlock(), OnlyIfExists: true},
+		&BlockTask{base: g, Path: "~/.bash_profile", Block: loaderBlock(), OnlyIfExists: true, Peers: []string{"~/.bashrc", "~/.zshenv", "~/.profile"}},
+		&BlockTask{base: g, Path: "~/.bash_login", Block: loaderBlock(), OnlyIfExists: true, Peers: []string{"~/.bashrc", "~/.zshenv", "~/.profile", "~/.bash_profile"}},
 	)
 	// Only for workers: the cockpit runs its commands locally, not over SSH.
 	if !env.Machine.IsCockpit() && strings.HasSuffix(env.Facts.Shell, "/bash") && !env.Facts.BashSSHRC && env.Facts.OS == "linux" {
@@ -377,7 +416,7 @@ func (t *OwnedRemoveTask) Kind() string { return "file" }
 func (t *OwnedRemoveTask) Name() string { return t.Label }
 
 func (t *OwnedRemoveTask) specReqs(env *Env) []transport.SpecReq {
-	return []transport.SpecReq{specRead(false, env.Path(t.Path))}
+	return []transport.SpecReq{specRead(false, env.Path(t.Path), transport.ReadOpts{})}
 }
 
 // Check implements Task.

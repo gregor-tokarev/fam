@@ -164,7 +164,7 @@ User scripts (`Script`, `Package`) run in Bash when the machine has Bash, else i
 |---|---|
 | `~/.config/fam/env.sh` | Bundle variables, `~/.local/bin` in `PATH`, `FAM_ENV_LOADED=1`, and a line that loads the secrets. |
 | `~/.config/fam/secrets.env` | `export NAME='value'` lines, mode `0600`. |
-| `~/.zshenv`, `~/.bashrc`, `~/.profile` | A marked block (`# >>> fam >>>`) that loads `env.sh`. In `~/.bashrc` the block is the first lines, before any line that stops noninteractive shells. FAM also writes the block into `~/.profile` (login shells), and into `~/.bash_profile` and `~/.bash_login` when they exist, because Bash then does not read `~/.profile`. In the other files the block is the last lines. An installer in the same apply (for example the Vite+ installer) can add lines after it, so FAM checks the blocks again at the end of the apply and moves them back. |
+| `~/.zshenv`, `~/.bashrc`, `~/.profile` | A marked block (`# >>> fam >>>`) that loads `env.sh`. In `~/.bashrc` the block is the first lines, before any line that stops noninteractive shells. FAM also writes the block into `~/.profile` (login shells), and into `~/.bash_profile` and `~/.bash_login` when they exist, because Bash then does not read `~/.profile`. In the other files the block is the last lines. An installer in the same apply (for example the Vite+ installer) can add lines after it, so FAM checks the blocks again at the end of the apply and moves them back. A startup file can be a link, see [Linked files](#linked-files). |
 | `~/.ssh/environment` and `/etc/ssh/sshd_config.d/50-fam-bash-env.conf` | Only on Linux machines where the login shell is Bash and Bash does not read `~/.bashrc` for noninteractive SSH commands (Bash built without `SSH_SOURCE_BASHRC`, for example on Arch Linux and Alpine). A marked block in `~/.ssh/environment` sets `BASH_ENV` to `~/.config/fam/env.sh`, and the sshd drop-in allows only that variable (`PermitUserEnvironment BASH_ENV`). FAM tests the sshd configuration before the reload, and opens a new connection before verify. FAM finds such a Bash from the facts: a Bash with this feature contains the string `SSH2_CLIENT`. |
 | `~/.agents/AGENTS.md` | The rendered `instructions/AGENTS.md`. |
 | `~/.agents/CLAUDE.md` | The same content, then the rendered `instructions/CLAUDE.md`. |
@@ -184,6 +184,24 @@ FAM uses markers and records to find what it manages:
 - Instruction files start with a marker line that holds the SHA-256 of the rest of the file. A file without the marker, or with a different digest, was not written by FAM (or was changed by hand). FAM saves a copy (`<file>.fam-backup-<time>`) before it replaces such a file.
 - A skill folder with `.fam-managed` belongs to FAM. A skill folder or a Claude skill link that FAM did not make is a conflict: the plan stops, and `fam apply` changes nothing on that machine. FAM removes managed skills that the config no longer lists.
 - A release binary without a FAM record is a conflict. Plan stops, and apply changes nothing on that machine. Remove the file, then apply to let FAM manage it. FAM replaces a managed binary after a hand change. An absent bundle removes only its managed binary and record.
+
+### Linked files
+
+A shell startup file or the file of a `Merge` task can be a link, for example `~/.bashrc` to `~/dotfiles/bashrc`. FAM then changes the file that the link leads to, also through more than one link. The link stays, and the file keeps its mode and owner. The plan names that file.
+
+When two startup files are one file, for example `~/.bash_profile` as a link to `~/.bashrc`, FAM writes one block. If `~/.bashrc` is one of them, the block is at the start of the file.
+
+FAM does not guess. In these cases the plan has a conflict with the reason, and `fam apply` changes nothing on that machine:
+
+| The link | When |
+|---|---|
+| leads to a missing file, a file that FAM cannot read, a folder, a device, or back to itself | always |
+| leads from the home folder to a file outside it, which other users or programs can depend on | FAM must change the file |
+| leads to a file that FAM cannot write, in a folder that FAM cannot write, or of another user or group | FAM must change the file |
+
+A linked file that already has the current block is satisfied, also when FAM cannot write it. So for a read-only file, add the block in its source.
+
+The unit file of a `Service` task with `content` must not be a link: the content comes from the config, so this is a conflict too.
 
 ## Instruction templates
 
@@ -388,7 +406,7 @@ To know what to remove, apply writes `~/.local/state/fam/bundles.json` (mode `06
 FAM removes an item only when both are true. In all other cases the item stays, and a warning in the plan and the apply names it with the reason:
 
 - **FAM made it.** An apply of FAM created the file or link or wrote its content, installed the package, turned on the service or lingering that was off, or added the merged key. An item that was there before, a merged key that had another value before, a change of only the mode, a failed task, and an apply that broke off do not count. For skills and release binaries, the marker file and the receipt are the proof. A skill folder with the marker of FAM belongs to FAM as a whole: each apply replaces changes in it, and a removal removes the whole folder.
-- **It is still the one of FAM.** A file, unit file, merged value, or release binary has the SHA-256 that FAM wrote, and a link has the target of FAM. A link or folder in place of a file stays. FAM cannot see who installed a package: when you uninstall a package of FAM and install it again yourself, FAM can remove it.
+- **It is still the one of FAM.** A file, unit file, merged value, or release binary has the SHA-256 that FAM wrote, and a link has the target of FAM. A link or folder in place of a file stays, but FAM removes its keys from a merged file also through a link (see [Linked files](#linked-files)), when it can write that file. FAM cannot see who installed a package: when you uninstall a package of FAM and install it again yourself, FAM can remove it.
 
 More rules:
 

@@ -304,16 +304,43 @@ def stat_one(p, want="", limit=0):
 """
 
 READ_HELPER_SRC = """
-import base64, hashlib, json, os, stat, sys
-def read_one(p):
+import base64, errno, hashlib, json, os, stat, sys
+def link_facts(p, home):
+    # The same facts as the script of ReadFileInfo in internal/transport/files.go. Go decides.
+    res = {"exists": True, "type": "link", "target": os.readlink(p)}
     try:
         st = os.stat(p)
+    except OSError as e:
+        res.update(not_regular=True, leads="loop" if e.errno == errno.ELOOP else "missing")
+        return res
+    if not stat.S_ISREG(st.st_mode):
+        res.update(not_regular=True, leads="dir" if stat.S_ISDIR(st.st_mode) else "other")
+        return res
+    if not os.access(p, os.R_OK):
+        res.update(not_regular=True, leads="unreadable")
+        return res
+    real = os.path.realpath(p)
+    res.update(leads="file", real=real)
+    if home and not real.startswith(os.path.realpath(home).rstrip("/") + "/"):
+        res["outside"] = True
+    uid = os.geteuid()
+    if not os.access(real, os.W_OK):
+        res["blocked"] = "file"
+    elif not os.access(os.path.dirname(real), os.W_OK | os.X_OK):
+        res["blocked"] = "dir"
+    elif uid != 0 and (st.st_uid != uid or st.st_gid not in [os.getegid()] + os.getgroups()):
+        res["blocked"] = "owner"
+    return res
+def read_one(p, home="", peers=()):
+    link = {}
+    try:
+        if os.path.islink(p):
+            link = link_facts(p, home)
+            if link.get("not_regular"):
+                return link
+        st = os.stat(p)
     except (FileNotFoundError, NotADirectoryError):
-        try:
-            os.lstat(p)
-            return {"exists": True, "not_regular": True}
-        except OSError:
-            return {"exists": False}
+        return {"exists": False}
     except OSError as e:
         return {"err": f"read {p}: {e}"}
     if not stat.S_ISREG(st.st_mode):
@@ -323,22 +350,20 @@ def read_one(p):
             data = f.read()
     except OSError as e:
         return {"err": f"read {p}: {e}"}
-    ftype = "file"
-    mode = stat.S_IMODE(st.st_mode)
-    try:
-        lst = os.lstat(p)
-        if stat.S_ISLNK(lst.st_mode):
-            ftype = "link"
-            mode = 0
-    except OSError:
-        pass
-    return {
+    res = {
         "exists": True,
-        "type": ftype,
-        "mode": mode,
+        "type": "file",
+        "mode": stat.S_IMODE(st.st_mode),
         "sha256": hashlib.sha256(data).hexdigest(),
         "data_b64": base64.b64encode(data).decode("ascii"),
     }
+    res.update(link)
+    for q in peers:
+        # Not os.path.samefile: a hard link becomes a separate file when FAM writes it.
+        if os.path.realpath(q) == os.path.realpath(p):
+            res["peer"] = q
+            break
+    return res
 """
 
 SUDO_WRITE_PY = """
@@ -404,7 +429,7 @@ stat_one = _NS["stat_one"]
 read_one = _NS["read_one"]
 
 SUDO_STAT_CLI = STAT_HELPER_SRC + "\nprint(json.dumps(stat_one(sys.argv[1], sys.argv[2], int(sys.argv[3]))))\n"
-SUDO_READ_CLI = READ_HELPER_SRC + "\nprint(json.dumps(read_one(sys.argv[1])))\n"
+SUDO_READ_CLI = READ_HELPER_SRC + "\nprint(json.dumps(read_one(sys.argv[1], sys.argv[2], sys.argv[3:])))\n"
 
 
 def send(obj):
@@ -702,10 +727,11 @@ def do_stat(req, rid=None, cancel_evt=None):
 
 def do_read(req, rid=None, cancel_evt=None):
     p = req["path"]
+    home, peers = req.get("home", ""), req.get("peers") or []
     if req.get("sudo"):
         with EXEC_SEM:
             code, out, err, dur_ms, timed_out = run_subproc(
-                ["sudo", "-n", sys.executable, "-B", "-c", SUDO_READ_CLI, p],
+                ["sudo", "-n", sys.executable, "-B", "-c", SUDO_READ_CLI, p, home] + peers,
                 timeout_ms=60000,
                 rid=rid,
                 cancel_evt=cancel_evt,
@@ -718,7 +744,7 @@ def do_read(req, rid=None, cancel_evt=None):
         res["duration_ms"] = dur_ms
         return res
     t0 = time.monotonic()
-    res = read_one(p)
+    res = read_one(p, home, peers)
     res["duration_ms"] = int((time.monotonic() - t0) * 1000)
     return res
 

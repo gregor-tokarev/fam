@@ -37,7 +37,7 @@ func packB64(s string) string {
 // WireReq is one JSON request sent to the persistent Python wire worker (directly or via daemon).
 // Fields are scoped by Op:
 //   - cancel: TargetID
-//   - stat / read / write: Path, DataB64, Mode, Sudo, Verify, Want, Limit
+//   - stat / read / write: Path, DataB64, Mode, Sudo, Verify, Want, Limit, Home, Peers
 //   - symlink: Path, Target, Sudo
 //   - skill_check / skill_write: Dir, Marker, TarB64
 //   - exec: Script, StdinB64, Sudo, TimeoutMS
@@ -69,6 +69,8 @@ type WireReq struct {
 	Term        string      `json:"term,omitempty"`
 	Want        string      `json:"want,omitempty"`
 	Limit       int64       `json:"limit,omitempty"`
+	Home        string      `json:"home,omitempty"`
+	Peers       []string    `json:"peers,omitempty"`
 }
 
 // WireResp is one decoded JSON response from the persistent Python wire worker.
@@ -82,6 +84,11 @@ type WireResp struct {
 	NotRegular  bool                `json:"not_regular,omitempty"`
 	Type        string              `json:"type,omitempty"`
 	Target      string              `json:"target,omitempty"`
+	Leads       string              `json:"leads,omitempty"`
+	Real        string              `json:"real,omitempty"`
+	Blocked     string              `json:"blocked,omitempty"`
+	Outside     bool                `json:"outside,omitempty"`
+	Peer        string              `json:"peer,omitempty"`
 	Mode        uint32              `json:"mode,omitempty"`
 	SHA256      string              `json:"sha256,omitempty"`
 	Digest      string              `json:"digest,omitempty"`
@@ -137,6 +144,12 @@ func decodeFileInfo(resp WireResp) FileInfo {
 		SHA256: resp.SHA256,
 		Target: resp.Target,
 		Size:   resp.Size,
+
+		Leads:   resp.Leads,
+		Real:    resp.Real,
+		Blocked: resp.Blocked,
+		Outside: resp.Outside,
+		Peer:    resp.Peer,
 	}
 }
 

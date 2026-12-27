@@ -118,6 +118,9 @@ func (t *ServiceTask) state(ctx context.Context, env *Env) (serviceState, error)
 	if err != nil {
 		return st, err
 	}
+	if fi.Type == "link" && t.Content != nil && !t.Absent {
+		return st, conflict(p + " is a link. FAM needs a regular file here. Remove the link, or remove `content` from the Service task")
+	}
 	st.pathExists = fi.Exists
 	st.fileExists = fi.Exists && fi.Type == "file"
 	if st.fileExists {
