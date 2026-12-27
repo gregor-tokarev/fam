@@ -185,6 +185,15 @@ func reason(err error) string {
 	return firstLine(err.Error())
 }
 
+// reasonFor is reason for a line of the report that starts with the path p.
+func (im *importer) reasonFor(p string, err error) string {
+	why := reason(err)
+	if rest, ok := strings.CutPrefix(why, im.env.Path(p)+" "); ok {
+		why = "it " + rest
+	}
+	return hideSecret(why)
+}
+
 func (im *importer) agents(ctx context.Context) error {
 	names := make([]string, 0, len(agentDefs))
 	for n := range agentDefs {
@@ -192,6 +201,7 @@ func (im *importer) agents(ctx context.Context) error {
 	}
 	sort.Strings(names)
 	var settings []string
+	linked := false
 	for _, n := range names {
 		before, after, err := agentsSections(im.env, &config.Spec{Agents: []config.AgentSpec{{Name: n}}})
 		if err != nil {
@@ -215,8 +225,10 @@ func (im *importer) agents(ctx context.Context) error {
 				why = reason(err)
 				break
 			}
-			if _, ok := t.(*MergeTask); ok && c.Status == Change {
-				merge = c.Detail
+			if _, ok := t.(*MergeTask); ok && err != nil {
+				im.gap(agentDefs[n].settings, "%s. Fix this before the first apply", im.reasonFor(agentDefs[n].settings, err))
+			} else if ok && c.Status == Change {
+				merge = hideSecret(c.Detail)
 			}
 		}
 		if why != "" {
@@ -226,13 +238,18 @@ func (im *importer) agents(ctx context.Context) error {
 		im.out.Agents = append(im.out.Agents, n)
 		if p := agentDefs[n].settings; exists(im.env.Path(p)) {
 			settings = append(settings, p)
+			linked = linked || isLink(im.env.Path(p))
 			if merge != "" {
 				im.effect("changes %s, because the agent needs it to read the instructions: %s", p, merge)
 			}
 		}
 	}
 	if len(settings) > 0 {
-		im.gap(strings.Join(settings, ", "), "agent settings can hold secrets, so FAM does not copy them. Apply keeps them, except for a change that this report names. To manage keys, add `settings` to agents.pkl")
+		links := ""
+		if linked {
+			links = " A file that is a link stays a link."
+		}
+		im.gap(strings.Join(settings, ", "), "agent settings can hold secrets, so FAM does not copy them. Apply keeps them, except for a change that this report names.%s To manage keys, add `settings` to agents.pkl", links)
 	}
 	return nil
 }
@@ -744,8 +761,19 @@ func readRegular(p string, limit int64) ([]byte, error) {
 // the settings or the login of an agent, is not an instruction file.
 var textFile = lazyRegexp(`(?i)\.(md|mdc|mdx|markdown|txt)$`)
 
+// geminiMemory reports whether the file real, without links, is the one where Gemini CLI saves its
+// memories. A GEMINI.md that is a link to the AGENTS.md of the user is not a memory file.
+func (im *importer) geminiMemory(real string) bool {
+	memory, name := im.env.Home(".gemini/GEMINI.md"), filepath.Base(real)
+	return strings.EqualFold(name, "GEMINI.md") ||
+		sameFile(real, memory) && (!isLink(memory) || name != "AGENTS.md" && name != "CLAUDE.md")
+}
+
 // instruction reads an instruction file. real is the file behind its links.
 func (im *importer) instruction(p, real string) (string, error) {
+	if im.geminiMemory(real) {
+		return "", errors.New("it leads to GEMINI.md, where Gemini CLI saves its memories, so FAM does not copy it")
+	}
 	for _, d := range []string{famConfigDir, ".config/fam-secrets"} {
 		if dir, err := filepath.EvalSymlinks(im.env.Home(d)); err == nil && strings.HasPrefix(real, dir+"/") {
 			return "", errors.New("it is a link to a file that can hold secrets")
@@ -781,13 +809,18 @@ func (im *importer) instructions(ctx context.Context) {
 	shared := []string{"~/.codex/AGENTS.md"}
 	for _, n := range im.out.Agents {
 		for _, l := range agentDefs[n].links {
-			if l.target == "~/.agents/AGENTS.md" {
+			// Gemini CLI and the Antigravity CLI share a link.
+			if l.target == "~/.agents/AGENTS.md" && !slices.Contains(shared, l.path) {
 				shared = append(shared, l.path)
 			}
 		}
 	}
 	if p := "~/.gemini/GEMINI.md"; slices.Contains(im.out.Agents, "gemini") && exists(im.env.Path(p)) {
-		im.gap(p, "Gemini CLI also saves its memories there, so FAM does not copy it. It stays, and Gemini CLI still reads it")
+		if real, err := filepath.EvalSymlinks(im.env.Path(p)); err == nil && !im.geminiMemory(real) {
+			im.gap(p, "it is a link to %s. Gemini CLI also saves its memories there. Look for them in instructions/AGENTS.md before you share the project", hideSecret(real))
+		} else {
+			im.gap(p, "Gemini CLI also saves its memories there, so FAM does not copy it. It stays, and Gemini CLI still reads it")
+		}
 	}
 	first := func(paths []string) (text, from string) {
 		seen := map[string]bool{}
@@ -842,13 +875,13 @@ func (im *importer) effects(ctx context.Context) {
 			if g := &im.out.Gaps[i]; g.Name == p {
 				var ce *CheckError
 				if errors.As(err, &ce) && ce.Conflict {
-					g.Reason += ". " + printable(reason(err))
+					g.Reason += ". " + printable(im.reasonFor(p, err))
 				}
 				g.Reason += fix
 				return
 			}
 		}
-		im.gap(p, "%s%s", reason(err), fix)
+		im.gap(p, "%s%s", im.reasonFor(p, err), fix)
 	}
 	for _, p := range []string{"~/.agents/AGENTS.md", "~/.agents/CLAUDE.md"} {
 		if im.brokenParent(p[2:]) {
@@ -887,8 +920,16 @@ func (im *importer) effects(ctx context.Context) {
 			if secretValue().MatchString(old) {
 				old = "another file"
 			}
+			if real, err := filepath.EvalSymlinks(im.env.Path(t.Path)); err == nil && strings.HasPrefix(t.Path, "~/.gemini/") && im.geminiMemory(real) {
+				im.effect("points the link %s to %s. Now it points to %s: that file stays, and Gemini CLI still reads it as GEMINI.md", t.Path, t.Target, old)
+				continue
+			}
 			if sameFile(im.env.Path(t.Path), im.env.Path(t.Target)) {
 				im.effect("writes the link %s with the full path of %s. It leads to the same file as now", t.Path, t.Target)
+				continue
+			}
+			if _, err := os.Stat(im.env.Path(t.Path)); errors.Is(err, os.ErrNotExist) {
+				im.effect("points the link %s to %s. Now it points to %s, which does not exist", t.Path, t.Target, old)
 				continue
 			}
 			im.effect("points the link %s to %s. Now it points to %s: that file stays, but later edits there do not reach the agent", t.Path, t.Target, old)
@@ -913,12 +954,13 @@ func (im *importer) effects(ctx context.Context) {
 	var shell []string
 	for _, t := range sec.Tasks {
 		if b, ok := t.(*BlockTask); ok {
+			p := im.env.Path(b.Path)
 			if c, err := check(ctx, im.env, b); err != nil {
 				stop(b.Path, err)
 			} else if c.Status != Change {
 				continue
-			} else if fi, err := os.Lstat(im.env.Path(b.Path)); err == nil && fi.Mode()&os.ModeSymlink != 0 {
-				stop(b.Path, errors.New("it is a link. Apply replaces the link with a regular file: the text of the linked file with a FAM block, with mode 0644, so other users can read it. The linked file stays, but later edits there do not reach the shell"))
+			} else if real, err := filepath.EvalSymlinks(p); err == nil && isLink(p) {
+				im.effect("adds a block that loads the FAM environment to %s, because %s is a link to it. The link stays, and the file keeps its mode and owner", hideSecret(real), b.Path)
 			} else if err == nil {
 				shell = append(shell, b.Path) // apply creates a missing file: nothing of the user changes
 			}
@@ -1007,7 +1049,8 @@ func (im *importer) record(ctx context.Context) {
 	if err != nil {
 		// Something is there, so FAM was probably here before.
 		m.Found = true
-		im.gap(name, "%s. The plan and the apply stop until you fix or remove it. Fix this before the first apply", strings.TrimPrefix(reason(err), name+" "))
+		why := strings.NewReplacer(im.env.Home(bundlesRecord), "it", name, "it").Replace(reason(err))
+		im.gap(name, "%s. The plan and the apply stop until you fix or remove it. Fix this before the first apply", why)
 		return
 	}
 	if !rec.exists {
@@ -1020,7 +1063,7 @@ func (im *importer) record(ctx context.Context) {
 		if secretValue().MatchString(w) {
 			w = "it has damaged entries. FAM keeps them and removes nothing for them"
 		}
-		im.gap(name, "%s", w)
+		im.gap(name, "%s", strings.Replace(w, name, "it", 1))
 	}
 	listed := map[string]bool{ImportSkillsBundle: len(im.out.Skills) > 0}
 	for _, b := range im.out.Bundles {
@@ -1053,6 +1096,19 @@ func sameFile(a, b string) bool {
 	x, err1 := os.Stat(a)
 	y, err2 := os.Stat(b)
 	return err1 == nil && err2 == nil && os.SameFile(x, y)
+}
+
+// hideSecret hides a text with a path that looks like a secret.
+func hideSecret(s string) string {
+	if secretValue().MatchString(s) {
+		return "a path that looks like a secret, so FAM does not show it"
+	}
+	return s
+}
+
+func isLink(p string) bool {
+	fi, err := os.Lstat(p)
+	return err == nil && fi.Mode()&os.ModeSymlink != 0
 }
 
 func exists(p string) bool {
