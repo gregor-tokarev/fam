@@ -245,6 +245,16 @@ fi`
 	},
 }
 
+// agentPackages are the packages that install the program of an agent, by program. The name of the
+// program is often not the name of the package.
+var agentPackages = map[string][]string{
+	"claude":   {"@anthropic-ai/claude-code", "claude-code"},
+	"codex":    {"@openai/codex"},
+	"agy":      {"antigravity-cli"},
+	"gemini":   {"@google/gemini-cli", "gemini-cli"},
+	"opencode": {"opencode-ai"},
+}
+
 func geminiInstall(v string) string {
 	if v == "" {
 		v = "latest"

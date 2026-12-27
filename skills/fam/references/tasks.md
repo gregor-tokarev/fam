@@ -5,7 +5,7 @@
 - `name` (`[a-z0-9][a-z0-9._-]*`, unique), `env`, `path` (`~/.config/fam/env.sh`), `requiredSecrets`.
 - `supported: Boolean = true`, `unsupportedReason: String?`: derive from `facts`. When `false`, skips present bundle, `env`, `path`, and `verify` (ignored when `state = "absent"`).
 - `tasks`: ordered. Typed `StateTask` reverses on `state = "absent"`.
-- `uninstall`: runs after reversed `tasks` on absent (use to undo `Script`).
+- `uninstall`: runs after reversed `tasks` on absent (use to undo `Script`). Does not run when the bundle line is deleted.
 - `verify`: `new { name = "..."; event = "fresh_shell"|"reconnect"; script = "..." }`. `fresh_shell` runs in noninteractive and login shells and skips package updates unless `--update`.
 
 ## Facts (`import "@fam/facts.pkl"`)

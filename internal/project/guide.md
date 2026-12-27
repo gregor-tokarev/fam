@@ -24,6 +24,6 @@ Bundles:
   }
   ```
 - Other tasks in `@fam/tasks.pkl`: `Merge`, `Symlink`, `GitHubRelease`, `Service`, `Linger`, `Script`.
-- Uninstall: keep the entry as `new { bundle = std.networking.cloudflared(); state = "absent" }`. A deleted line stays installed.
+- Uninstall: keep the entry as `new { bundle = std.networking.cloudflared(); state = "absent" }`. A deleted line removes only what FAM made.
 
 Commands: `fam check` after each edit (no network). `fam plan` is read only. Do not run `fam apply` unless the user asks. `fam doctor` for setup and editor problems. After `fam migrate`, restart the editor language server.

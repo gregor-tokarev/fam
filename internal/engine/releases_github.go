@@ -313,8 +313,15 @@ func (t *GitHubReleaseTask) specReqs(env *Env) []transport.SpecReq {
 
 func (t *GitHubReleaseTask) Check(ctx context.Context, env *Env) (Check, error) {
 	fi, record, err := t.ownership(ctx, env)
+	var ce *CheckError
+	if t.orphan != nil && errors.As(err, &ce) {
+		return t.orphan.leave("FAM has no receipt for it"), nil
+	}
 	if err != nil {
 		return Check{}, err
+	}
+	if t.orphan != nil && fi.Exists && (fi.Type != "file" || fi.SHA256 != record.SHA256) {
+		return t.orphan.leave("it is not the binary that FAM installed"), nil
 	}
 	if t.Absent {
 		if record != nil {

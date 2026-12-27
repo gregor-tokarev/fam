@@ -602,11 +602,13 @@ func (t *SkillRemoveTask) script(env *Env) string {
 	l := transport.Quote(env.Home(".claude/skills/" + t.Name_))
 	return fmt.Sprintf(`d=%[1]s; l=%[2]s
 mine=; [ -f "$d/%[3]s" ] && mine=1
-link=; [ -L "$l" ] && [ "$(readlink -- "$l")" = "$d" ] && link=1`, d, l, managedMarker)
+link=; [ -L "$l" ] && [ "$(readlink -- "$l")" = "$d" ] && link=1
+other=; [ -z "$mine" ] && { [ -n "$link" ] || [ -e "$d" ] || [ -L "$d" ]; } && other=1
+[ -n "$mine" ] || link=`, d, l, managedMarker)
 }
 
 func (t *SkillRemoveTask) checkScript(env *Env) string {
-	return t.script(env) + "\n" + `[ -n "$mine$link" ] && echo change; exit 0`
+	return t.script(env) + "\n" + `[ -z "$other" ] || echo other; [ -z "$mine$link" ] || echo change; exit 0`
 }
 
 func (t *SkillRemoveTask) specReqs(env *Env) []transport.SpecReq {
@@ -621,6 +623,9 @@ func (t *SkillRemoveTask) Check(ctx context.Context, env *Env) (Check, error) {
 	}
 	if strings.TrimSpace(r.Out()) == "change" {
 		return Check{Status: Change, Detail: "remove"}, nil
+	}
+	if t.orphan != nil && strings.TrimSpace(r.Out()) == "other" {
+		return t.orphan.leave("there is no skill folder with the marker of FAM"), nil
 	}
 	return Check{Status: Satisfied}, nil
 }

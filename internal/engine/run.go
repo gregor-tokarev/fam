@@ -72,6 +72,8 @@ type machineRun struct {
 	verify []VerifySpec
 	// update runs all updates (--update).
 	update bool
+	// record is nil for verify.
+	record *bundleRecord
 }
 
 // Run runs plan, apply, or verify.
@@ -171,7 +173,7 @@ func Run(ctx context.Context, opts Options) *output.Run {
 					text := append(shownFacts(m, r.Facts), shownPaths(opts.Project, local.Home, opts.LogDir)...)
 					for _, t := range r.Tasks {
 						if name, ok := strings.CutPrefix(t.Group, "bundle "); ok {
-							text = append(text, shown{"a bundle name", name})
+							text = append(text, shown{"a bundle name", strings.TrimSuffix(name, deletedSuffix)})
 						}
 					}
 					// A bundle can have only verify scripts.
@@ -354,6 +356,7 @@ func runMachine(ctx context.Context, opts Options, mr *machineRun, cockpitFacts 
 					specSpec, specEnv, specSects, specVerify = sp, se, ss, sv
 					expectedSHA = cf.RawSHA256
 					specReqs = buildSpecChecks(se, ss, opts.Mode == ModeApply && opts.Update)
+					specReqs = append(specReqs, specRead(false, se.Home(bundlesRecord)))
 				}
 			}
 		}
@@ -419,6 +422,13 @@ func runMachine(ctx context.Context, opts Options, mr *machineRun, cockpitFacts 
 		return
 	}
 
+	// Read the record of the bundles while Pkl runs, to save a round trip.
+	record := func() (*bundleRecord, error) { return nil, nil }
+	if opts.Mode == ModePlan || opts.Mode == ModeApply {
+		record = readRecord(ctx, mr.env)
+		defer record()
+	}
+
 	// 3. Evaluate Pkl for this machine (or reuse the verified speculative evaluation).
 	var spec *config.Spec
 	var sects []Section
@@ -454,6 +464,15 @@ func runMachine(ctx context.Context, opts Options, mr *machineRun, cockpitFacts 
 		mr.sects, mr.verify = sects, verify
 	}
 
+	if opts.Mode == ModePlan || opts.Mode == ModeApply {
+		if mr.record, err = record(); err != nil {
+			setError(mr.res, err)
+			return
+		}
+		addRemovals(mr)
+	}
+
+	defer mr.warnStays()
 	switch opts.Mode {
 	case ModePlan:
 		planMachine(ctx, mr)
@@ -512,7 +531,15 @@ func removes(t Task) bool {
 
 // check runs the check of one task and classifies its error.
 func check(ctx context.Context, env *Env, t Task) (Check, error) {
+	o := removalOf(t)
+	if o != nil {
+		*o = orphan{}
+	}
 	c, err := t.Check(ctx, env)
+	if o != nil && err != nil && !transport.IsConnError(err) && ctx.Err() == nil {
+		o.keep = true
+		return o.leave("FAM cannot check it: " + strings.TrimSuffix(err.Error(), ".") + ". FAM tries again on the next apply"), nil
+	}
 	if err != nil {
 		var ce *CheckError
 		if errors.As(err, &ce) && ce.Conflict {
@@ -862,8 +889,9 @@ func mayChangeShellEnv(t Task) bool {
 // restoreBlocks checks the FAM blocks of the shell startup files again after all other tasks.
 // An installer that runs later in the same apply (for example the Vite+ installer) can append
 // its own lines after a block that must stay at the end of the file. FAM puts the block back,
-// so that the next plan is satisfied. It returns true when a block fails.
-func restoreBlocks(ctx context.Context, env *Env, mr *machineRun, index map[Task]int) bool {
+// so that the next plan is satisfied. It returns true when a block fails. saveLast writes the
+// last record of the bundles.
+func restoreBlocks(ctx context.Context, env *Env, mr *machineRun, index map[Task]int, saveLast func()) bool {
 	r := mr.res
 	var blocks []Task
 	for _, s := range mr.sects {
@@ -876,8 +904,15 @@ func restoreBlocks(ctx context.Context, env *Env, mr *machineRun, index map[Task
 			}
 		}
 	}
-	// The checks of the blocks run at the same time. Most blocks are still in place.
+	// The checks of the blocks run at the same time. Most blocks are still in place. FAM writes the
+	// last record while they run, to save a round trip.
+	saved := make(chan struct{})
+	go func() { defer close(saved); saveLast() }()
 	results, connErr := checkAll(ctx, env, blocks, nil)
+	<-saved
+	if r.Status == "error" {
+		return true
+	}
 	if connErr != nil {
 		// Change no file after a connection error. Report the first block that lost it.
 		for k, t := range blocks {

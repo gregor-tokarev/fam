@@ -154,6 +154,8 @@ type Unit struct {
 type base struct {
 	group string
 	sudo  bool
+	// orphan is set for the removal of an item of a bundle that the config no longer lists.
+	orphan *orphan
 }
 
 func (b base) Group() string { return b.group }

@@ -527,6 +527,7 @@ func (l *applyLoop) runUpdates(ctx context.Context, t Task, inSection bool) {
 					l.updated[x] = updated{Failed, "update failed", err}
 				}
 			}
+			l.touched = true
 			return
 		}
 	}
@@ -551,7 +552,17 @@ func (l *applyLoop) runUpdates(ctx context.Context, t Task, inSection bool) {
 	}
 	rp = newRunning(l.mr.p)
 	rp.index = l.step + 1
+	// Another run can have changed the record during the updates. FAM reads it with the checks.
+	var recordErr error
+	confirmed := make(chan struct{})
+	go func() { defer close(confirmed); recordErr = l.confirmRecord(ctx) }()
 	results, _ := checkAll(ctx, l.env, rest, rp)
+	<-confirmed
+	if recordErr != nil {
+		// Report what ran, and change nothing more.
+		setError(l.r, recordErr)
+		l.stopped, l.failedInSection, l.recordFailed, whole = true, true, true, false
+	}
 	changed := versions()
 	for x, v := range changed {
 		// A merged command that failed can still update some of its packages.

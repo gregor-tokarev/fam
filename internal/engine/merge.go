@@ -478,6 +478,11 @@ type MergeTask struct {
 	Absent bool
 	Label  string
 	units  []Unit
+	// From the last check that found a difference: added holds the keys that the file did not have,
+	// and same the keys that had the value of the config already.
+	added, same [][]string
+	// own holds the keys that a removal with orphan can remove.
+	own []recordedKey
 }
 
 // Kind implements Task.
@@ -496,6 +501,15 @@ func (t *MergeTask) Restarts() []Unit { return t.units }
 
 func (t *MergeTask) compute(ctx context.Context, env *Env) (out []byte, keys []string, fi transport.FileInfo, mode os.FileMode, lossy bool, diff *output.Diff, err error) {
 	p := env.Path(t.Path)
+	if t.orphan != nil {
+		if fi, err = env.T.Stat(ctx, p, t.sudo); err != nil {
+			return nil, nil, fi, 0, false, nil, err
+		}
+		if fi.Exists && fi.Type != "file" {
+			t.orphan.leave("it is not the file that FAM changed")
+			return nil, nil, fi, 0, false, nil, nil
+		}
+	}
 	data, fi, err := env.T.ReadFileInfo(ctx, p, t.sudo)
 	if err != nil {
 		return nil, nil, transport.FileInfo{}, 0, false, nil, err
@@ -509,19 +523,38 @@ func (t *MergeTask) compute(ctx context.Context, env *Env) (out []byte, keys []s
 		return nil, nil, transport.FileInfo{}, 0, false, nil, err
 	}
 	var before, after []string
-	if env.Diff {
-		keyLines(doc, t.Values, "", &before)
+	shown := t.Values
+	if t.orphan != nil {
+		shown = keyTree(t.own)
 	}
-	if t.Absent {
+	if env.Diff {
+		keyLines(doc, shown, "", &before)
+	}
+	if t.orphan != nil {
+		var kept []recordedKey
+		if keys, kept = removeOwn(t.Format, doc, t.own); len(kept) > 0 {
+			t.orphan.leave("the value of " + keyNames(kept) + " is not the one that FAM wrote")
+		}
+	} else if t.Absent {
 		removeFrom(doc, t.Values, "", &keys)
 	} else {
-		mergeInto(doc, t.Values, "", &keys)
+		var added, same [][]string
+		for _, k := range flatKeys(t.Format, t.Values, nil) {
+			if !doc.has(k.Path) {
+				added = append(added, k.Path)
+			} else if valueDigest(t.Format, doc.parent(k.Path).vals[k.Path[len(k.Path)-1]]) == k.SHA256 {
+				same = append(same, k.Path)
+			}
+		}
+		if mergeInto(doc, t.Values, "", &keys); len(keys) > 0 {
+			t.added, t.same = added, same
+		}
 	}
 	if len(keys) == 0 {
 		return nil, nil, fi, mode, false, nil, nil
 	}
 	if env.Diff {
-		keyLines(doc, t.Values, "", &after)
+		keyLines(doc, shown, "", &after)
 		diff = linesDiff(before, after, -1)
 	}
 	switch t.Format {
@@ -572,7 +605,11 @@ func (t *MergeTask) Check(ctx context.Context, env *Env) (Check, error) {
 		return Check{}, err
 	}
 	if len(keys) == 0 {
-		return Check{Status: Satisfied}, nil
+		c := Check{Status: Satisfied}
+		if t.orphan != nil && t.orphan.stays != "" {
+			c.Detail = "stays: " + t.orphan.stays
+		}
+		return c, nil
 	}
 	verb := "set "
 	if t.Absent {
@@ -587,7 +624,7 @@ func (t *MergeTask) Check(ctx context.Context, env *Env) (Check, error) {
 	var plan *PrimPlan
 	// Only attach a write primitive when the target is not a symlink and the rendered bytes
 	// satisfy checkBytes (catches format-specific omissions such as TOML null drops).
-	if !fi.Exists || fi.Type == "file" {
+	if t.orphan == nil && (!fi.Exists || fi.Type == "file") {
 		if rem, cerr := t.checkBytes(p, out); cerr == nil && len(rem) == 0 {
 			plan = writePrimPlan(p, out, mode, t.sudo, false, !fi.Exists, fi.SHA256, "merge")
 			if fi.Exists {

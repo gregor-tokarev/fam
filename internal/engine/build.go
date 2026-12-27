@@ -218,6 +218,9 @@ func bundleSection(ctx context.Context, u config.BundleUse, f facts.Facts, stati
 				continue
 			}
 			t, err := convert(u.Bundle.Tasks[i], group, true, bundleManager, f)
+			if err == nil {
+				err = checkRecordable(group, t)
+			}
 			if err != nil {
 				return sec, err
 			}
@@ -234,6 +237,9 @@ func bundleSection(ctx context.Context, u config.BundleUse, f facts.Facts, stati
 				continue
 			}
 			t, err := convert(ut, group, false, bundleManager, f)
+			if err == nil {
+				err = checkRecordable(group, t)
+			}
 			if err != nil {
 				return sec, err
 			}
@@ -267,6 +273,9 @@ func bundleSection(ctx context.Context, u config.BundleUse, f facts.Facts, stati
 		}
 		if !ok {
 			t, err := convert(bt, group, false, bundleManager, f)
+			if err == nil {
+				err = checkRecordable(group, t)
+			}
 			if err != nil {
 				return sec, err
 			}

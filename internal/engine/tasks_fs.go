@@ -40,6 +40,10 @@ type FileTask struct {
 	// Secret hides the content from output.
 	Secret bool
 	units  []Unit
+	// wrote is true when the last check that found a difference found another content.
+	wrote bool
+	// wantSHA is the content that a removal with orphan expects.
+	wantSHA string
 }
 
 // Kind implements Task.
@@ -78,6 +82,8 @@ func (t *FileTask) Check(ctx context.Context, env *Env) (Check, error) {
 		switch {
 		case !fi.Exists:
 			return Check{Status: Satisfied}, nil
+		case t.orphan != nil && (fi.Type != "file" || fi.SHA256 != t.wantSHA):
+			return t.orphan.leave("it is not the file that FAM wrote"), nil
 		case fi.Type == "file" || fi.Type == "link":
 			return Check{Status: Change, Detail: "remove", Diff: env.statDiff(p, fi, nil)}, nil
 		default:
@@ -86,6 +92,7 @@ func (t *FileTask) Check(ctx context.Context, env *Env) (Check, error) {
 	}
 	switch {
 	case !fi.Exists:
+		t.wrote = true
 		return Check{
 			Status: Change,
 			Detail: "create",
@@ -105,6 +112,7 @@ func (t *FileTask) Check(ctx context.Context, env *Env) (Check, error) {
 	if len(diffs) == 0 {
 		return Check{Status: Satisfied}, nil
 	}
+	t.wrote = fi.SHA256 != sha(t.Content)
 	plan := writePrimPlan(p, t.Content, t.Mode, t.sudo, t.Secret, false, fi.SHA256, "file")
 	plan.ifMode(fi)
 	return Check{Status: Change, Detail: strings.Join(diffs, ", "), Plan: plan, Diff: env.statDiff(p, fi, t.Content)}, nil
@@ -158,6 +166,8 @@ func (t *SymlinkTask) Check(ctx context.Context, env *Env) (Check, error) {
 		switch {
 		case !fi.Exists:
 			return Check{Status: Satisfied}, nil
+		case t.orphan != nil && (fi.Type != "link" || fi.Target != target):
+			return t.orphan.leave("it is not the link that FAM made"), nil
 		case fi.Type == "link":
 			return Check{Status: Change, Detail: "remove link"}, nil
 		default:

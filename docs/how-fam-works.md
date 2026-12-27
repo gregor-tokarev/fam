@@ -121,11 +121,12 @@ bundles/tool.pkl      # amends "@fam/Bundle.pkl"
 
 ## Task order on a machine
 
-1. Environment: `~/.config/fam/secrets.env`, `~/.config/fam/env.sh`, and the loader blocks.
-2. Agents: the CLI package, then the settings merge, for each agent. They come after the environment, so that the installers see its variables (for example a proxy). Gemini CLI comes after the bundles, because a bundle can install its Node.js.
-3. Bundles: first the `bundles` of `config.pkl` (every machine), then the bundles of each tag of the machine (`tags` in `config.pkl`, in the order of the machine's `tags`), then the `bundles` of the machine entry, each in list order. An entry with the name of an earlier bundle replaces it at its position, so a tag or a machine can change or remove (`state = "absent"`) a bundle of every machine.
-4. The removal of old managed skills. (Skills are tasks of their bundle.)
-5. Instructions.
+1. The removal of bundles that the config no longer lists for the machine (see [Deleted bundles](#deleted-bundles)). It comes first, because an uninstall can need the variables and the `PATH` of its bundle.
+2. Environment: `~/.config/fam/secrets.env`, `~/.config/fam/env.sh`, and the loader blocks.
+3. Agents: the CLI package, then the settings merge, for each agent. They come after the environment, so that the installers see its variables (for example a proxy). Gemini CLI comes after the bundles, because a bundle can install its Node.js.
+4. Bundles: first the `bundles` of `config.pkl` (every machine), then the bundles of each tag of the machine (`tags` in `config.pkl`, in the order of the machine's `tags`), then the `bundles` of the machine entry, each in list order. An entry with the name of an earlier bundle replaces it at its position, so a tag or a machine can change or remove (`state = "absent"`) a bundle of every machine.
+5. The removal of old managed skills. (Skills are tasks of their bundle.)
+6. Instructions.
 
 ## Check exit codes
 
@@ -176,8 +177,9 @@ User scripts (`Script`, `Package`) run in Bash when the machine has Bash, else i
 | `~/.gemini/config/skills` | A link to `~/.agents/skills`, only with the agent `antigravity`. |
 | `~/.local/bin/<binary>` | A binary from a `GitHubRelease` task. |
 | `~/.local/state/fam/releases/<binary>.json` | The repository and SHA-256 of a binary that FAM installed. |
+| `~/.local/state/fam/bundles.json` | What FAM installed for each bundle, for its removal (see [Deleted bundles](#deleted-bundles)). |
 
-FAM uses markers and release records to find what it manages:
+FAM uses markers and records to find what it manages:
 
 - Instruction files start with a marker line that holds the SHA-256 of the rest of the file. A file without the marker, or with a different digest, was not written by FAM (or was changed by hand). FAM saves a copy (`<file>.fam-backup-<time>`) before it replaces such a file.
 - A skill folder with `.fam-managed` belongs to FAM. A skill folder or a Claude skill link that FAM did not make is a conflict: the plan stops, and `fam apply` changes nothing on that machine. FAM removes managed skills that the config no longer lists.
@@ -374,8 +376,32 @@ Without `secrets` in the config, FAM removes `~/.config/fam/secrets.env` only wh
 - When `supported` is `false`, FAM skips a present bundle and its verify scripts. Plan, apply, and verify show the skip. Text, JSON, and TOON show its reason. A skip does not fail the run.
 - `unsupportedReason: String?` gives the reason, for example `"no musl build"`. Without a reason, FAM says the bundle does not support the machine.
 - A skipped bundle adds no variables and no PATH entries to `~/.config/fam/env.sh`. FAM replaces this file on each apply, so earlier environment entries from the skipped bundle disappear.
-- Files and managed skills from an earlier installation stay on the machine. FAM does not install, update, or remove the skipped bundle. Use `state = "absent"` to remove it. Absent bundles ignore `supported`.
+- Files and managed skills from an earlier installation stay on the machine. FAM does not install, update, or remove the skipped bundle. Delete its line or use `state = "absent"` to remove it. Absent bundles ignore `supported`.
 - An absent bundle undoes its typed tasks in reverse order (`File`, `Symlink`, `Merge` keys, `Service`, `Linger`, `Package` with an `uninstall` command, `GitHubRelease`), then runs its `uninstall` tasks. FAM cannot undo a `Script`, so it skips scripts. FAM also removes the skill, the Claude link, and the variables of the bundle.
+
+### Deleted bundles
+
+When you delete the line of a bundle, the next apply removes from the machine what FAM made for it. The plan shows each removal under `<name> (no longer in the config)`. FAM undoes the typed tasks in reverse order, before all other tasks. The same happens on a machine that a bundle no longer reaches, for example when you move it from every machine to a tag.
+
+To know what to remove, apply writes `~/.local/state/fam/bundles.json` (mode `0600`) on the machine: for each bundle, the paths, the names of packages, units, and skills, and the names of merged keys, with the SHA-256 of each file, unit file, and merged value that FAM wrote. It has no values, no file contents, and no commands. FAM writes it before the first change, to name what an apply that breaks off can leave behind, and again after the last task. Only the second one gives FAM the right to remove something.
+
+FAM removes an item only when both are true. In all other cases the item stays, and a warning in the plan and the apply names it with the reason:
+
+- **FAM made it.** An apply of FAM created the file or link or wrote its content, installed the package, turned on the service or lingering that was off, or added the merged key. An item that was there before, a merged key that had another value before, a change of only the mode, a failed task, and an apply that broke off do not count. For skills and release binaries, the marker file and the receipt are the proof. A skill folder with the marker of FAM belongs to FAM as a whole: each apply replaces changes in it, and a removal removes the whole folder.
+- **It is still the one of FAM.** A file, unit file, merged value, or release binary has the SHA-256 that FAM wrote, and a link has the target of FAM. A link or folder in place of a file stays. FAM cannot see who installed a package: when you uninstall a package of FAM and install it again yourself, FAM can remove it.
+
+More rules:
+
+- FAM does not remove what the config still uses: the same path, package, service, skill, or merged key, the target of a link, the program of an agent, a program with the same name as the one of a listed package, and the package manager of a listed package. Such an item stays in the record with a warning, and FAM removes it when nothing needs it any more. A bundle with a new name takes over the items of the old one.
+- Scripts, `uninstall` tasks, and your own `uninstall` commands do not run, because they are not in the record. To run them, use `state = "absent"`: apply, then delete the line. An absent bundle does not look at the record: it removes its items also when they are yours.
+- For a bundle from before this record, FAM has no proof, except for skills and release binaries. The first apply with the record only names the other items, so they stay with a warning after you delete the line. FAM gets the proof when it writes or installs an item again. Use `state = "absent"` to remove such a bundle.
+- When FAM cannot check an item now, for example because the package manager is not on the machine or a merged file is not valid, the item stays in the record, and each apply tries again and warns. A failed uninstall stops the apply before all other tasks, like each failed task: remove the item by hand, then apply again.
+- FAM removes only whole bundles. A task that you delete from a bundle stays on the machine. Use `state = "absent"` in the task.
+- A skipped bundle (`supported = false`) keeps its record. `--machine` changes only the selected machines.
+- Do not run two applies for one machine at the same time. A run that changes something stops with an error when the record is not the one that it read. On the cockpit, and before each removal, FAM sees this before its first change. Over SSH, FAM can see it only at the end when its first change is of an item that the record has already, for example a service or a system package. FAM then has no proof for what that run installed.
+- Over SSH, an apply that removes a deleted bundle takes two round trips more: one to check the items, which FAM knows only from the record, and one to check the record again before the removal. A plan with such a removal, and each run while an item waits for another try, take the first of the two.
+- An entry of the record that is damaged, or from another FAM version, stays as it is. FAM removes nothing for it and warns. When the whole file is not valid, plan and apply stop.
+- The home folder of a machine belongs to one machine entry of one project. An apply of another project, or of a second entry for the same user and host, removes the bundles of the first one, as it already does for skills, secrets, and variables. The plan shows this.
 
 ## Standard bundles
 
