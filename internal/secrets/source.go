@@ -16,6 +16,26 @@ import (
 // commandTimeout is the time that the secrets command has.
 const commandTimeout = 60 * time.Second
 
+// maxOutput is the size of the output that FAM accepts from the secrets command.
+const maxOutput = 1 << 20
+
+var errTooMuchOutput = errors.New("too much output")
+
+// limitedOutput keeps the output of the command, and calls stop when it is larger than maxOutput.
+// The buffer is not embedded: io.Copy would use its ReadFrom and not this Write.
+type limitedOutput struct {
+	buf  bytes.Buffer
+	stop func()
+}
+
+func (o *limitedOutput) Write(p []byte) (int, error) {
+	if o.buf.Len()+len(p) > maxOutput {
+		o.stop()
+		return 0, errTooMuchOutput
+	}
+	return o.buf.Write(p)
+}
+
 // CheckCommand stops on a command without a program.
 func CheckCommand(argv []string) error {
 	if len(argv) == 0 || strings.TrimSpace(argv[0]) == "" {
@@ -32,9 +52,16 @@ func FromCommand(ctx context.Context, argv []string, dir string) ([]Secret, erro
 	}
 	name := argv[0]
 	// The signals of the terminal do not reach the command in its own session: FAM stops it.
-	sigCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	signals := []os.Signal{os.Interrupt, syscall.SIGTERM}
+	// With nohup, FAM continues when the terminal closes.
+	if !signal.Ignored(syscall.SIGHUP) {
+		signals = append(signals, syscall.SIGHUP)
+	}
+	sigCtx, stop := signal.NotifyContext(ctx, signals...)
 	defer stop()
-	ctx, cancel := context.WithTimeout(sigCtx, commandTimeout)
+	outCtx, stopOutput := context.WithCancelCause(sigCtx)
+	defer stopOutput(nil)
+	ctx, cancel := context.WithTimeout(outCtx, commandTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, argv[1:]...)
 	cmd.Dir = dir
@@ -43,13 +70,19 @@ func FromCommand(ctx context.Context, argv []string, dir string) ([]Secret, erro
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.WaitDelay = time.Second
-	var stdout bytes.Buffer
-	cmd.Stdout = &stdout
+	stdout := &limitedOutput{stop: func() { stopOutput(errTooMuchOutput) }}
+	cmd.Stdout = stdout
 	err := cmd.Run()
+	if ctx.Err() != nil && cmd.Process != nil {
+		// cmd.Cancel does not run when the command has already ended. Its children can still run.
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
 	var exit *exec.ExitError
 	switch {
 	case sigCtx.Err() != nil:
 		return nil, fmt.Errorf("FAM was interrupted and stopped the secrets command %s", name)
+	case context.Cause(ctx) == errTooMuchOutput:
+		return nil, fmt.Errorf("the secrets command %s printed more than 1 MiB, so FAM stopped it. It must print only NAME=\"value\" lines", name)
 	case err != nil && ctx.Err() == context.DeadlineExceeded:
 		return nil, fmt.Errorf("the secrets command %s did not end in %s. It has no terminal and cannot ask for input: sign in before you run FAM", name, commandTimeout)
 	case errors.As(err, &exit) && exit.ExitCode() >= 0:
@@ -59,7 +92,7 @@ func FromCommand(ctx context.Context, argv []string, dir string) ([]Secret, erro
 	case err != nil:
 		return nil, fmt.Errorf("the secrets command %s: %w", name, err)
 	}
-	list, err := parse(stdout.Bytes(), quoted)
+	list, err := parse(stdout.buf.Bytes(), quoted)
 	if err != nil {
 		return nil, fmt.Errorf("the output of the secrets command %s: %w", name, err)
 	}

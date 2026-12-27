@@ -10,7 +10,9 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // Secret is one NAME=value pair.
@@ -199,7 +201,7 @@ func unquote(v string) (string, error) {
 }
 
 // quoted reads a value that is one quoted string: '...' without a single quote inside, or "..."
-// with only the escapes \", \\, \$, and \`. It rejects any other value. So the first line of a value
+// with only the escapes \", \\, \$, \`, \uXXXX, and \UXXXXXXXX. It rejects any other value. So the first line of a value
 // over more than one line is always an error, because its quote is open.
 func quoted(v string) (string, error) {
 	v = strings.TrimSpace(v)
@@ -220,8 +222,17 @@ func quoted(v string) (string, error) {
 			if v[i] == 'n' || v[i] == 'r' {
 				return "", fmt.Errorf("contains an escaped new line")
 			}
+			// Go's %q (the Doppler recipe) writes characters such as a non-breaking space so.
+			if size := map[byte]int{'u': 4, 'U': 8}[v[i]]; size > 0 && i+size < len(v) {
+				n, err := strconv.ParseUint(v[i+1:i+1+size], 16, 32)
+				if err == nil && n <= utf8.MaxRune && utf8.ValidRune(rune(n)) {
+					b.WriteRune(rune(n))
+					i += size
+					continue
+				}
+			}
 			if !strings.ContainsRune("\"\\$`", rune(v[i])) {
-				return "", fmt.Errorf("contains a backslash that is not \\\", \\\\, \\$, or \\`")
+				return "", fmt.Errorf("contains a backslash that is not \\\", \\\\, \\$, \\`, \\uXXXX, or \\UXXXXXXXX")
 			}
 			b.WriteByte(v[i])
 		default:

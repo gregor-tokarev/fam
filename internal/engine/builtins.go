@@ -79,8 +79,9 @@ func envScript(spec *config.Spec) []byte {
 			fmt.Fprintf(&b, "export %s=%s\n", k, transport.Quote(u.Bundle.Env[k]))
 		}
 	}
-	b.WriteString("export " + envLoaded + "=1\n")
 	b.WriteString("[ -r \"$HOME/" + secretsFile + "\" ] && . \"$HOME/" + secretsFile + "\"\n")
+	// The last line, so that no bundle variable and no secret can overwrite it.
+	b.WriteString("export " + envLoaded + "=1\n")
 	return []byte(b.String())
 }
 
