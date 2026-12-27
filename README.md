@@ -42,7 +42,9 @@ npx skills add gregor-tokarev/fam
 ## Use
 
 ```sh
-fam new       # create a project
+fam new my-fleet  # create a project in the folder my-fleet
+cd my-fleet
+
 fam std list  # find ready bundles
 fam check     # find mistakes in the project, without a connection to the machines
 fam plan      # show what is different on each machine
