@@ -44,7 +44,7 @@ var toolLanes = map[string]string{
 	"bun": "bun", "bunx": "bun",
 	"uv": "uv", "uvx": "uv",
 	"pip": "pip", "pip3": "pip", "pipx": "pip",
-	"cargo": "cargo", "rustup": "cargo",
+	"cargo": "cargo", "rustup": "cargo", "rustup-init": "cargo",
 	"go": "go",
 }
 
@@ -129,8 +129,8 @@ type updateNode struct {
 
 	before []string // the version of each package before all updates
 	known  chan struct{}
-	ran    int   // the number of packages whose update ran
-	err    error // the error of the last one that ran
+	errs   []error // the result of each package whose update ran, from the first package
+	merged int     // the number of packages in the merged command, when it failed
 	now    []string
 	lost   bool // a version after the update is unknown, because the connection was lost
 	done   chan struct{}
@@ -225,23 +225,30 @@ func (n *updateNode) versions(ctx context.Context, env *Env) (out []string, lost
 
 // update runs the updates of n. next reports whether the package at a position may still start.
 func (n *updateNode) update(ctx context.Context, env *Env, next func(at int) bool) {
-	if len(n.pkgs) > 1 {
-		ok, err := updateTogether(ctx, env, n.pkgs)
-		if ok {
-			n.ran = len(n.pkgs)
-			return
-		}
-		if err != nil {
-			n.ran, n.err = 1, err
-			return
+	pkgs := n.pkgs
+	for i, p := range pkgs {
+		if !next(p.at) {
+			pkgs = pkgs[:i]
+			break
 		}
 	}
-	for _, p := range n.pkgs {
+	if len(pkgs) > 1 {
+		ok, err := updateTogether(ctx, env, pkgs)
+		if ok || err != nil {
+			for range pkgs {
+				n.errs = append(n.errs, err)
+			}
+			return
+		}
+		n.merged = len(pkgs)
+	}
+	for _, p := range pkgs {
 		if !next(p.at) {
 			return
 		}
-		n.ran++
-		if n.err = p.task.runUpdate(ctx, env); n.err != nil {
+		err := p.task.runUpdate(ctx, env)
+		n.errs = append(n.errs, err)
+		if err != nil {
 			return
 		}
 	}
@@ -249,7 +256,8 @@ func (n *updateNode) update(ctx context.Context, env *Env, next func(at int) boo
 
 // runUpdateNodes runs the updates of seg, and returns when all commands ended. ran has the error, or
 // nil, of each update that ran. FAM can then still read the last versions: versions waits for them,
-// and returns the versions before and after each update that ran.
+// and returns the versions before and after each update that ran, also as a part of a merged command
+// that failed.
 func runUpdateNodes(ctx context.Context, env *Env, seg []Task, rp *running) (ran map[Task]error, versions func() map[Task][2]string) {
 	nodes := planUpdates(seg)
 	// The packages after this position do not start.
@@ -279,7 +287,7 @@ func runUpdateNodes(ctx context.Context, env *Env, seg []Task, rp *running) (ran
 		// An update before this one can change a tool while FAM reads a version with it.
 		again := slices.Contains(n.before, "")
 		for _, p := range n.after {
-			again = again || !slices.Equal(p.before[:p.ran], p.now[:p.ran])
+			again = again || !slices.Equal(p.before, p.now)
 		}
 		if again && next(n.at) {
 			n.before, _ = n.versions(ctx, env)
@@ -299,8 +307,11 @@ func runUpdateNodes(ctx context.Context, env *Env, seg []Task, rp *running) (ran
 			}
 			rp.begin(id, label)
 			defer rp.end(id)
-			if n.update(ctx, env, next); n.err != nil {
-				stopAfter(n.pkgs[n.ran-1].at)
+			n.update(ctx, env, next)
+			for i, err := range n.errs {
+				if err != nil {
+					stopAfter(n.pkgs[i].at)
+				}
 			}
 		}
 	}
@@ -311,7 +322,7 @@ func runUpdateNodes(ctx context.Context, env *Env, seg []Task, rp *running) (ran
 			defer close(n.done)
 			run(id, n)
 			commands.Done()
-			if n.ran > 0 {
+			if n.now = n.before; len(n.errs) > 0 {
 				n.now, n.lost = n.versions(ctx, env)
 			}
 		}()
@@ -319,11 +330,8 @@ func runUpdateNodes(ctx context.Context, env *Env, seg []Task, rp *running) (ran
 	commands.Wait()
 	ran = map[Task]error{}
 	for _, n := range nodes {
-		for i, p := range n.pkgs[:n.ran] {
-			ran[p.task] = nil
-			if i == n.ran-1 {
-				ran[p.task] = n.err
-			}
+		for i, err := range n.errs {
+			ran[n.pkgs[i].task] = err
 		}
 	}
 	return ran, func() map[Task][2]string {
@@ -334,7 +342,7 @@ func runUpdateNodes(ctx context.Context, env *Env, seg []Task, rp *running) (ran
 				n.now, _ = n.versions(ctx, env) // A new session started: ask again.
 				n.lost = false
 			}
-			for i, p := range n.pkgs[:n.ran] {
+			for i, p := range n.pkgs[:max(len(n.errs), n.merged)] {
 				out[p.task] = [2]string{n.before[i], n.now[i]}
 			}
 		}
@@ -379,6 +387,24 @@ type updated struct {
 	err    error
 }
 
+// recheckUpdated checks a package again when a task or a restart changed the machine after its update.
+func (l *applyLoop) recheckUpdated(ctx context.Context, t Task, u updated, inSection bool) updated {
+	if !l.recheck || u.err != nil {
+		return u
+	}
+	if _, ok := l.pre[t]; !ok {
+		l.refreshFrom(ctx, t, l.step+1, inSection)
+	}
+	res := l.pre[t]
+	switch {
+	case !res.ran || res.err != nil:
+		return updated{Failed, "check after update failed", errors.Join(fmt.Errorf("FAM could not check %s after a later change", t.Name()), res.err)}
+	case res.c.Status != Satisfied:
+		return updated{Failed, u.detail, fmt.Errorf("a later change broke it: the check finds a difference: %s", res.c.Detail)}
+	}
+	return u
+}
+
 // isSkill reports whether t only writes text for agents, which no update reads.
 func isSkill(t Task) bool {
 	switch t.(type) {
@@ -388,17 +414,25 @@ func isSkill(t Task) bool {
 	return false
 }
 
-// updateGroup returns the tasks from t to the first one that needs a change. With inSection, it
-// ends with the section, because units restart there. whole is true when no task is left out.
+// updateGroup returns the tasks from t to the first one that needs a change, or whose update failed.
+// With inSection, or after an update that can restart units, it ends with the section, because units
+// restart there. whole is true when no task is left out.
 func (l *applyLoop) updateGroup(t Task, inSection bool) (seg []Task, whole bool) {
 	end := len(l.order)
 	if inSection {
 		end = l.secEnd[t]
 	}
-	whole = end == len(l.order)
-	for _, x := range l.order[l.pos[t]:end] {
-		if _, ok := l.updated[x]; ok {
+	whole = true
+	for i := l.pos[t]; i < end; i++ {
+		x := l.order[i]
+		if u, ok := l.updated[x]; ok {
+			if u.err != nil {
+				return seg, false
+			}
 			continue
+		}
+		if rs, ok := x.(Restarter); ok && hasPendingUpdate(x) && len(rs.Restarts()) > 0 {
+			end = l.secEnd[x]
 		}
 		if !l.satisfied[x] {
 			if res := l.first[x]; isSkill(x) && res.err == nil && res.c.Status == Change {
@@ -409,7 +443,7 @@ func (l *applyLoop) updateGroup(t Task, inSection bool) (seg []Task, whole bool)
 		}
 		seg = append(seg, x)
 	}
-	return seg, whole
+	return seg, whole && end == len(l.order)
 }
 
 // runUpdates runs the updates of the group that starts at t, a package with an update.
@@ -447,13 +481,21 @@ func (l *applyLoop) runUpdates(ctx context.Context, t Task, inSection bool) {
 		return // t needs a change now.
 	}
 
+	if l.mutated {
+		// A new PATH can find another program.
+		for _, x := range seg {
+			if pt, ok := x.(*PackageTask); ok {
+				pt.method = ""
+			}
+		}
+	}
 	readMethods(ctx, l.env, seg)
 	l.env.markChanging(ctx)
 	rp := newRunning(l.mr.p)
 	rp.index = l.step + 1
 	ran, versions := runUpdateNodes(ctx, l.env, seg, rp)
-	defer versions() // No command runs after this function.
-	l.mutated = true
+	defer versions()                                // No command runs after this function.
+	l.mutated, l.recheck = true, len(l.updated) > 0 // Results of an earlier group are now old.
 	l.pre, l.refresh, l.fresh = map[Task]checked{}, true, true
 	l.verified = nil
 
@@ -504,6 +546,13 @@ func (l *applyLoop) runUpdates(ctx context.Context, t Task, inSection bool) {
 	rp.index = l.step + 1
 	results, _ := checkAll(ctx, l.env, rest, rp)
 	changed := versions()
+	for x, v := range changed {
+		// A merged command that failed can still update some of its packages.
+		if _, ok := ran[x]; !ok && v[1] != "" && v[0] != v[1] {
+			detail, _ := updateDetail(v[0], v[1])
+			l.updated[x] = updated{Changed, detail, nil}
+		}
+	}
 	for i, x := range rest {
 		res := results[i]
 		if _, ok := ran[x]; ok {

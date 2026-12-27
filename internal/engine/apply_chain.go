@@ -70,7 +70,7 @@ func (l *applyLoop) buildChain(t Task) []chainOp {
 			end, restart = l.secEnd[x], false
 		}
 		if _, ok := l.updated[x]; ok {
-			continue // Its update already ran.
+			break // Its update already ran: the loop stops here, or checks it again.
 		}
 		res, ok := l.first[x]
 		if !ok || res.err != nil || l.chainTried[x] {

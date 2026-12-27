@@ -54,6 +54,7 @@ type applyLoop struct {
 	// after the updates, or when an update failed.
 	updated  map[Task]updated
 	verified map[int][2]shellRun
+	recheck  bool // the machine changed after these updates
 
 	// Per-section state, reset at the start of each section.
 	units           []Unit
@@ -176,6 +177,7 @@ func (l *applyLoop) runSection(ctx context.Context, s Section) {
 			l.runUpdates(ctx, t, s.RestartUnits && len(l.units) > 0)
 		}
 		if u, ok := l.updated[t]; ok {
+			u = l.recheckUpdated(ctx, t, u, s.RestartUnits && len(l.units) > 0)
 			delete(l.updated, t)
 			l.step++
 			l.afterChange(s.Name, t, u.st, u.detail, u.err, touchNone)
@@ -253,8 +255,8 @@ func (l *applyLoop) refreshFrom(ctx context.Context, t Task, step int, inSection
 	}
 	var seg []Task
 	for _, x := range l.order[l.pos[t]:end] {
-		if _, ok := l.updated[x]; ok {
-			continue
+		if u, ok := l.updated[x]; ok && u.err != nil {
+			break
 		}
 		if !l.satisfied[x] {
 			break
@@ -350,7 +352,7 @@ func (l *applyLoop) flushEnv(ctx context.Context) bool {
 // tracking, flags shell-env refreshes, and queues service restarts.
 func (l *applyLoop) afterChange(sectionName string, t Task, st Status, detail string, err error, tc touch) {
 	if tc != touchNone {
-		l.verified = nil
+		l.verified, l.recheck = nil, true
 	}
 	switch tc {
 	case touchApply:
@@ -582,7 +584,7 @@ func (l *applyLoop) restartSectionUnits(ctx context.Context) {
 		l.mr.p.Stage("restarting " + u.Name)
 		l.mutated = true
 		l.pre, l.refresh, l.fresh = nil, true, false
-		l.verified = nil
+		l.verified, l.recheck = nil, true
 		rr := output.RestartResult{Unit: u.Name, Scope: u.Scope, Status: "restarted"}
 		if err := restartUnit(ctx, l.env, u); err != nil {
 			rr.Status = "failed"
