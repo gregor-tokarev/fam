@@ -5,12 +5,15 @@ package secrets
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // Secret is one NAME=value pair.
@@ -54,7 +57,11 @@ func Load(path, base string) ([]Secret, error) {
 	if err != nil {
 		return nil, err
 	}
-	return Parse(data)
+	list, err := Parse(data)
+	if err != nil {
+		return nil, fmt.Errorf("secrets file %w", err)
+	}
+	return list, nil
 }
 
 func inside(p, base string) bool {
@@ -70,14 +77,34 @@ func inside(p, base string) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
+// maxLine is the size of the longest line that Parse reads, with its new line.
+const maxLine = 1 << 20
+
+// maxVariable is the limit of Linux for one environment variable: NAME=value and its end byte.
+// With a larger variable, a shell cannot start any program.
+const maxVariable = 128 << 10
+
+// CheckSize stops on a secret that is too large for an environment variable on Linux. A smaller
+// secret always fits into maxLine, also with the quotes of Render, so Parse can read it back.
+func CheckSize(list []Secret) error {
+	for _, s := range list {
+		if len(s.Name)+len("=")+len(s.Value)+1 > maxVariable {
+			return fmt.Errorf("the secret %s is too long. The name and the value must fit into 128 KiB (131072 bytes), because Linux starts no program with a larger environment variable", s.Name)
+		}
+	}
+	return nil
+}
+
 // Parse reads `NAME=value` lines. Empty lines and lines that start with `#` are comments.
 // A value can be in single or double quotes. FAM rejects a value that it cannot write safely,
 // for example a value with a new line.
-func Parse(data []byte) ([]Secret, error) {
+func Parse(data []byte) ([]Secret, error) { return parse(data, unquote) }
+
+func parse(data []byte, readValue func(string) (string, error)) ([]Secret, error) {
 	var out []Secret
 	seen := map[string]int{}
 	sc := bufio.NewScanner(bytes.NewReader(data))
-	sc.Buffer(make([]byte, 1024*1024), 1024*1024)
+	sc.Buffer(make([]byte, maxLine), maxLine)
 	lineNo := 0
 	for sc.Scan() {
 		lineNo++
@@ -89,18 +116,19 @@ func Parse(data []byte) ([]Secret, error) {
 		trimmed = strings.TrimPrefix(trimmed, "export ")
 		name, value, ok := strings.Cut(trimmed, "=")
 		if !ok {
-			return nil, fmt.Errorf("secrets file line %d: no `=`. Use NAME=value", lineNo)
+			return nil, fmt.Errorf("line %d: no `=`. Use NAME=value", lineNo)
 		}
+		// No error shows the name: in a value over more than one line, it can be a part of the value.
 		name = strings.TrimSpace(name)
 		if !nameRe.MatchString(name) {
-			return nil, fmt.Errorf("secrets file line %d: %q is not a valid variable name", lineNo, name)
+			return nil, fmt.Errorf("line %d: the text before `=` is not a valid variable name", lineNo)
 		}
-		v, err := unquote(value)
+		v, err := readValue(value)
 		if err != nil {
-			return nil, fmt.Errorf("secrets file line %d: the value of %s %v. FAM cannot write it safely", lineNo, name, err)
+			return nil, fmt.Errorf("line %d: the value %v. FAM cannot write it safely", lineNo, err)
 		}
 		if !SafeValue(v) {
-			return nil, fmt.Errorf("secrets file line %d: the value of %s contains a control character or a new line. FAM cannot write it safely", lineNo, name)
+			return nil, fmt.Errorf("line %d: the value contains a control character or a new line. FAM cannot write it safely", lineNo)
 		}
 		if i, ok := seen[name]; ok {
 			out[i].Value = v
@@ -109,7 +137,9 @@ func Parse(data []byte) ([]Secret, error) {
 		seen[name] = len(out)
 		out = append(out, Secret{Name: name, Value: v})
 	}
-	if err := sc.Err(); err != nil {
+	if err := sc.Err(); errors.Is(err, bufio.ErrTooLong) {
+		return nil, fmt.Errorf("line %d: the line is too long. FAM reads at most 1 MiB for one line, with its new line", lineNo+1)
+	} else if err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -189,6 +219,48 @@ func unquote(v string) (string, error) {
 		}
 	}
 	return b.String(), nil
+}
+
+// quoted reads a value that is one quoted string: '...' without a single quote inside, or "..."
+// with only the escapes \", \\, \$, \`, \uXXXX, and \UXXXXXXXX. It rejects any other value. So the first line of a value
+// over more than one line is always an error, because its quote is open.
+func quoted(v string) (string, error) {
+	v = strings.TrimSpace(v)
+	if v == "" || (v[0] != '\'' && v[0] != '"') {
+		return "", fmt.Errorf("is not in quotes. A secrets command must print NAME=\"value\", because without quotes FAM cannot see a value over more than one line")
+	}
+	q := v[0]
+	var b strings.Builder
+	for i := 1; i < len(v); i++ {
+		switch c := v[i]; {
+		case c == q:
+			if i != len(v)-1 {
+				return "", fmt.Errorf("has a quote inside the quotes, or text after the closing quote")
+			}
+			return b.String(), nil
+		case c == '\\' && q == '"' && i+1 < len(v):
+			i++
+			if v[i] == 'n' || v[i] == 'r' {
+				return "", fmt.Errorf("contains an escaped new line")
+			}
+			// Go's %q (the Doppler recipe) writes characters such as a non-breaking space so.
+			if size := map[byte]int{'u': 4, 'U': 8}[v[i]]; size > 0 && i+size < len(v) {
+				n, err := strconv.ParseUint(v[i+1:i+1+size], 16, 32)
+				if err == nil && n <= utf8.MaxRune && utf8.ValidRune(rune(n)) {
+					b.WriteRune(rune(n))
+					i += size
+					continue
+				}
+			}
+			if !strings.ContainsRune("\"\\$`", rune(v[i])) {
+				return "", fmt.Errorf("contains a backslash that is not \\\", \\\\, \\$, \\`, \\uXXXX, or \\UXXXXXXXX")
+			}
+			b.WriteByte(v[i])
+		default:
+			b.WriteByte(c)
+		}
+	}
+	return "", fmt.Errorf("has an open quote (a value over more than one line has a new line)")
 }
 
 // Header is the first line of the secrets file that FAM writes on a machine.

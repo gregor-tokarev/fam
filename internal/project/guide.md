@@ -7,7 +7,7 @@ Where things go:
 - Agents: `agents.pkl` with the keys `"claude"`, `"codex"`, `"antigravity"`. Settings: `["claude"] { settings { key = value } }`.
 - `instructions/AGENTS.md` goes to every agent on every machine. This file is only for this folder.
 - Skills: `new fam.AgentSkill { source }` tasks in bundles, so a bundle for every machine, a tag, or one machine selects them. `source` is a folder relative to the bundle file (with `SKILL.md`, front matter `name`, `description`), a GitHub repository URL (with `path` and `ref`), a `/tree/<ref>/<folder>` URL, a `.tar.gz` or `.zip` URL, or a `.md` URL.
-- Secrets: `KEY=value` lines in the file of `secrets` in `config.pkl`, or an Infisical folder (`secrets { infisical { projectId; environment } }`). Bundles name theirs in `requiredSecrets`. Never print values.
+- Secrets: `KEY=value` lines in the file of `secrets` in `config.pkl`, or an Infisical folder (`secrets { infisical { projectId; environment } }`), a command that prints `KEY="value"` lines (`secrets { command { "sops"; "decrypt"; "secrets.env" } }`), or variables of `fam` (`secrets { environment { "NAME" } }`). Bundles name theirs in `requiredSecrets`. Never print values.
 
 Bundles:
 - Standard: `std.<group>.<name>()`. Find with `fam std list`. Details and secrets: `fam std show <group>.<name>`.

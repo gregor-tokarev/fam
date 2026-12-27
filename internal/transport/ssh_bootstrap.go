@@ -160,6 +160,8 @@ func (s *SSH) bootstrapScript(factsScript, secretsRelPath, specB64 string) strin
 		"if [ -f \"$p\" ] && [ -r \"$p\" ]; then\n" +
 		"  wc -c < \"$p\"\n" +
 		"  cat -- \"$p\"\n" +
+		"elif [ -e \"$p\" ] || [ -L \"$p\" ] || { [ -d \"${p%/*}\" ] && [ ! -x \"${p%/*}\" ]; }; then\n" +
+		"  echo -2\n" + // it exists, but FAM cannot read it
 		"else\n" +
 		"  echo -1\n" +
 		"fi\n" +
@@ -330,13 +332,14 @@ func (s *SSH) WarmBootstrap(ctx context.Context, factsScript, secretsRelPath, ex
 						Code:     resp.Code,
 						Duration: time.Duration(resp.DurationMS) * time.Millisecond,
 					},
-					SecretsData:   secB,
-					SecretsExists: resp.Exists,
-					SpecHit:       resp.SpecHit,
-					SpecResults:   resp.SpecResults,
-					HasWire:       true,
-					ConnChanged:   s.ConnChanged(),
-					ControlSock:   s.ControlSock(),
+					SecretsData:       secB,
+					SecretsExists:     resp.Exists,
+					SecretsUnreadable: resp.Unreadable,
+					SpecHit:           resp.SpecHit,
+					SpecResults:       resp.SpecResults,
+					HasWire:           true,
+					ConnChanged:       s.ConnChanged(),
+					ControlSock:       s.ControlSock(),
 				}, s.currentWireGen(), nil
 			}
 		} else {
@@ -417,7 +420,7 @@ func (s *SSH) bootstrapCold(ctx context.Context, factsScript, secretsRelPath, ex
 	var specB64 string
 	var specSent bool
 	if expectedFactsSHA != "" && len(reqs) > 0 {
-		if b, jerr := json.Marshal(WireReq{ID: coldSpecReqID, Op: "spec_batch", FactsSHA: expectedFactsSHA, Reqs: reqs}); jerr == nil {
+		if b, jerr := json.Marshal(WireReq{ID: coldSpecReqID, Op: "spec_batch", SecretsRel: secretsRelPath, FactsSHA: expectedFactsSHA, Reqs: reqs}); jerr == nil {
 			enc := base64.StdEncoding.EncodeToString(b)
 			if len(enc) <= 64*1024 {
 				specB64 = enc
@@ -617,12 +620,13 @@ func (s *SSH) bootstrapCold(ctx context.Context, factsScript, secretsRelPath, ex
 		s.installWire(nil, nil, false)
 	}
 	return BootstrapResult{
-		FactsRes:      factsRes,
-		SecretsData:   secretsData,
-		SecretsExists: secretsExists,
-		SpecHit:       specHit,
-		HasWire:       wireMode == "FAM-WIRE-PY3",
-		ControlSock:   s.ControlSock(),
+		FactsRes:          factsRes,
+		SecretsData:       secretsData,
+		SecretsExists:     secretsExists,
+		SecretsUnreadable: n == -2,
+		SpecHit:           specHit,
+		HasWire:           wireMode == "FAM-WIRE-PY3",
+		ControlSock:       s.ControlSock(),
 	}, nil
 }
 

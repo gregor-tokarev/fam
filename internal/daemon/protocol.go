@@ -37,11 +37,12 @@ type rpcResp struct {
 	ControlSock string `json:"control_sock,omitempty"`
 
 	// Bootstrap response
-	FactsRes      transport.Result              `json:"facts_res,omitempty"`
-	SecretsData   []byte                        `json:"secrets_data,omitempty"`
-	SecretsExists bool                          `json:"secrets_exists,omitempty"`
-	SpecHit       bool                          `json:"spec_hit,omitempty"`
-	SpecResults   map[string]transport.WireResp `json:"spec_results,omitempty"`
+	FactsRes          transport.Result              `json:"facts_res,omitempty"`
+	SecretsData       []byte                        `json:"secrets_data,omitempty"`
+	SecretsExists     bool                          `json:"secrets_exists,omitempty"`
+	SecretsUnreadable bool                          `json:"secrets_unreadable,omitempty"`
+	SpecHit           bool                          `json:"spec_hit,omitempty"`
+	SpecResults       map[string]transport.WireResp `json:"spec_results,omitempty"`
 
 	// Raw wire relay response (single or streamed frame)
 	Wire *transport.WireResp `json:"wire,omitempty"`

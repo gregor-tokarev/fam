@@ -35,6 +35,10 @@ func envPathLine(d string) string {
 	return fmt.Sprintf("case \":$PATH:\" in *\":%[1]s:\"*) ;; *) PATH=\"%[1]s:$PATH\" ;; esac\n", d)
 }
 
+// envLoaded is the variable that env.sh sets. With it, the `environment` secrets source knows that
+// its variables can be the values that FAM wrote in an earlier apply.
+const envLoaded = "FAM_ENV_LOADED"
+
 // envScript returns ~/.config/fam/env.sh: bundle variables, ~/.local/bin in PATH, and the secrets.
 // A skipped bundle adds no variables or PATH entries.
 func envScript(spec *config.Spec) []byte {
@@ -76,6 +80,8 @@ func envScript(spec *config.Spec) []byte {
 		}
 	}
 	b.WriteString("[ -r \"$HOME/" + secretsFile + "\" ] && . \"$HOME/" + secretsFile + "\"\n")
+	// The last line, so that no bundle variable and no secret can overwrite it.
+	b.WriteString("export " + envLoaded + "=1\n")
 	return []byte(b.String())
 }
 
