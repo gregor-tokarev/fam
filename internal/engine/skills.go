@@ -148,13 +148,24 @@ const takeOver = "take over (FAM did not make it, but the content is the same)"
 // replaceFolder is the detail of a skill folder in ~/.claude/skills with the content of the skill.
 const replaceFolder = "replace the folder with a link (the content is the same)"
 
+// ownSkillFolder reports whether FAM can take over or remove dir: it has exactly the files of the
+// skill, and no parent folder is a link (for example to a dotfiles repository), because the files
+// there belong to another place.
+func ownSkillFolder(ctx context.Context, env *Env, dir string, src *SkillSource) (bool, error) {
+	r, err := env.ShOK(ctx, fmt.Sprintf(`p=$(dirname -- %s)
+[ ! -L "$p" ] && [ ! -L "$(dirname -- "$p")" ] && echo own; exit 0`, transport.Quote(dir)), false, "look above "+dir)
+	if err != nil || r.Out() != "own" {
+		return false, err
+	}
+	return sameSkillFolder(ctx, env, dir, src)
+}
+
 // sameSkillFolder reports whether dir is a real folder with exactly the files of the skill. A folder
-// with anything else in it, for example a link, is not the same. A folder that FAM cannot read in
-// full is not the same, and neither is one behind a linked parent folder (for example a dotfiles
-// repository): the files there belong to another place.
+// with anything else in it, for example a link, is not the same, and neither is a folder that FAM
+// cannot read in full.
 func sameSkillFolder(ctx context.Context, env *Env, dir string, src *SkillSource) (bool, error) {
-	r, err := env.ShOK(ctx, fmt.Sprintf(`d=%s; p=$(dirname -- "$d")
-[ -d "$d" ] && [ ! -L "$d" ] && [ ! -L "$p" ] && [ ! -L "$(dirname -- "$p")" ] && [ -z "$(find "$d" ! -type f ! -type d | head -n 1)" ] && echo plain; exit 0`, transport.Quote(dir)), false, "look into "+dir)
+	r, err := env.ShOK(ctx, fmt.Sprintf(`d=%s
+[ -d "$d" ] && [ ! -L "$d" ] && [ -z "$(find "$d" ! -type f ! -type d | head -n 1)" ] && echo plain; exit 0`, transport.Quote(dir)), false, "look into "+dir)
 	if err != nil || r.Out() != "plain" {
 		return false, err
 	}
@@ -399,7 +410,7 @@ func (t *SkillTask) Check(ctx context.Context, env *Env) (Check, error) {
 		return Check{}, conflict(fmt.Sprintf("%s exists and FAM did not make it. Remove or rename it, or rename the skill", d))
 	}
 	if !st.Managed {
-		same, err := sameSkillFolder(ctx, env, d, src)
+		same, err := ownSkillFolder(ctx, env, d, src)
 		if err != nil {
 			return Check{}, err
 		}
@@ -438,7 +449,7 @@ func (t *SkillTask) Apply(ctx context.Context, env *Env) (string, error) {
 	if m, err := env.T.Stat(ctx, d+"/"+managedMarker, false); err != nil {
 		return "", err
 	} else if !m.Exists {
-		same, err := sameSkillFolder(ctx, env, d, src)
+		same, err := ownSkillFolder(ctx, env, d, src)
 		if err != nil {
 			return "", err
 		}
@@ -523,7 +534,11 @@ func (t *SkillLinkTask) Check(ctx context.Context, env *Env) (Check, error) {
 		return Check{Status: Satisfied}, nil
 	}
 	if fi.Type == "dir" {
-		same, err := t.sameFolder(ctx, env, p)
+		src, err := t.source(ctx)
+		if err != nil {
+			return Check{}, err
+		}
+		same, err := ownSkillFolder(ctx, env, p, src)
 		if err != nil {
 			return Check{}, err
 		}
@@ -534,12 +549,12 @@ func (t *SkillLinkTask) Check(ctx context.Context, env *Env) (Check, error) {
 	return Check{}, conflict(fmt.Sprintf("%s exists and FAM did not make it. Remove or rename it, or rename the skill", p))
 }
 
-func (t *SkillLinkTask) sameFolder(ctx context.Context, env *Env, dir string) (bool, error) {
+func (t *SkillLinkTask) source(ctx context.Context) (*SkillSource, error) {
 	src, err := t.loader.wait(ctx)
 	if err != nil {
-		return false, &skillLoadError{err: err}
+		return nil, &skillLoadError{err: err}
 	}
-	return sameSkillFolder(ctx, env, dir, src)
+	return src, nil
 }
 
 // Apply implements Task.
@@ -551,12 +566,20 @@ func (t *SkillLinkTask) Apply(ctx context.Context, env *Env) (string, error) {
 		return "", err
 	} else if fi.Type == "dir" {
 		// Remove the folder only while the skill has the same content in ~/.agents/skills.
-		for _, d := range []string{p, want} {
-			if same, err := t.sameFolder(ctx, env, d); err != nil {
-				return "", err
-			} else if !same {
-				return "", conflict(fmt.Sprintf("%s changed. FAM does not replace %s with a link", d, p))
-			}
+		// The rule for linked parents is only for the folder that FAM removes, as in Check.
+		src, err := t.source(ctx)
+		if err != nil {
+			return "", err
+		}
+		if own, err := ownSkillFolder(ctx, env, p, src); err != nil {
+			return "", err
+		} else if !own {
+			return "", conflict(fmt.Sprintf("%s changed. FAM does not replace it with a link", p))
+		}
+		if same, err := sameSkillFolder(ctx, env, want, src); err != nil {
+			return "", err
+		} else if !same {
+			return "", conflict(fmt.Sprintf("%s changed. FAM does not replace %s with a link", want, p))
 		}
 		remove = fmt.Sprintf(`if [ %[1]s -ef %[2]s ]; then echo "the folder and the skill are the same folder" >&2; exit 1; fi
 rm -rf -- %[1]s

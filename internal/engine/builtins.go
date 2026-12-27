@@ -536,7 +536,7 @@ func (t *ManagedFileTask) Apply(ctx context.Context, env *Env) (string, error) {
 	}
 	detail := "written"
 	if exists && !writtenByFAM(cur) {
-		r, err := env.ShOK(ctx, fmt.Sprintf(`b=%[1]s.fam-backup-$(date +%%Y%%m%%d%%H%%M%%S); cp -p -- %[1]s "$b" && echo "$b"`, transport.Quote(p)), false, "save a copy of "+p)
+		r, err := env.ShOK(ctx, fmt.Sprintf(`p=%s; %s; cp -p -- "$p" "$b" && echo "$b"`, transport.Quote(p), backupName), false, "save a copy of "+p)
 		if err != nil {
 			return "", err
 		}

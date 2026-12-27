@@ -393,15 +393,19 @@ func (im *importer) skills(ctx context.Context) {
 		if inBundle[n] {
 			continue
 		}
-		if secretValue.MatchString(n) {
+		hidden := secretValue.MatchString(n)
+		if exists(im.env.Home(agentsSkills + "/" + n + "/" + managedMarker)) {
+			if hidden {
+				n = "a skill with a name that looks like a secret"
+			}
+			im.out.Managed.Skills = append(im.out.Managed.Skills, printable(n))
+			continue
+		}
+		if hidden {
 			im.gap("a skill", "the name of its folder looks like a secret, so FAM does not show it")
 			continue
 		}
 		dir, link := im.env.Home(agentsSkills+"/"+n), im.env.Home(".claude/skills/"+n)
-		if exists(dir + "/" + managedMarker) {
-			im.out.Managed.Skills = append(im.out.Managed.Skills, printable(n))
-			continue
-		}
 		if !exists(dir) {
 			dir = link
 		}
@@ -467,7 +471,7 @@ var secretFile = regexp.MustCompile(`(?i)^(.*\.env(\..+)?|\.netrc|\.npmrc|\.pypi
 var secretValue = regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:^|[^A-Za-z0-9])(?:sk-[A-Za-z0-9_-]{20,}|[sr]k_(?:live|test)_[A-Za-z0-9]{10,}|whsec_[A-Za-z0-9]{20,}|hf_[A-Za-z0-9]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|glpat-[A-Za-z0-9_-]{20,}|xox[abeprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|npm_[A-Za-z0-9]{36})`)
 
 const (
-	secretName = `(?:token|secret|passw(?:or)?d|passphrase|credentials?|(?:api|access|private|secret|encryption|signing|auth|master|account|service|client|session|license)[_-]?key)(?:_[a-z0-9_]+)?["']?[ \t]*`
+	secretName = `(?:token|secret|passw(?:or)?d|passphrase|_pass|_pwd|credentials?|(?:api|access|private|secret|encryption|signing|auth|master|account|service|client|session|license)[_-]?key)(?:_[a-z0-9_]+)?["']?[ \t]*`
 	quoted     = `(?:"([^"\n]{8,})"|'([^'\n]{8,})')`
 )
 
@@ -478,18 +482,18 @@ var secretText = regexp.MustCompile(`(?im)authorization["']?[ \t]*[:=][ \t]*["']
 	`|` + secretName + `[:=][ \t]*["']([^\s"']{8,})["']` +
 	`|^[ \t]*(?:export[ \t]+)?[A-Z0-9_]*` + secretName + `=[ \t]*([^\s"'()]{8,})[ \t]*(?:#.*)?$` +
 	`|[a-z][a-z0-9+.-]*://[^\s/:@]*:([^\s/@]+)@` +
-	`|\bcurl\b[^\n]*?[ \t](?:-u|--user)[ \t=]*["']?[^\s:"'$<{]+:([^\s"']+)`)
+	`|\bcurl\b[^\n]*?[ \t](?:-u|--user)[ \t=]*["']?[^\s:"'$<{]+:([^\s"'\x60]+)`)
 
 // secretWord matches forms that are also normal text or code. They count only with a digit.
 var secretWord = regexp.MustCompile(`(?i)(?:` + secretName + `[:=][ \t]*|\b(?:bearer|basic)[ \t]+)(?:` + quoted + `|([A-Za-z0-9+/_.~=-]{8,}))`)
 
 // passphrase matches a quoted password, also with spaces. It counts when it does not describe a field.
-var passphrase = regexp.MustCompile(`(?i)(?:passw(?:or)?d|passphrase)(?:_[a-z0-9_]+)?["']?[ \t]*[:=][ \t]*` + quoted)
+var passphrase = regexp.MustCompile(`(?i)(?:passw(?:or)?d|passphrase|_pass|_pwd)(?:_[a-z0-9_]+)?["']?[ \t]*[:=][ \t]*` + quoted)
 
 var description = regexp.MustCompile(`(?i)\b(the|an?|your|user|password|passphrase|must|enter|required|optional|invalid|is)\b`)
 
-// notSecret matches a setting about a secret, for example its file or type.
-var notSecret = regexp.MustCompile(`(?i)_(name|type|file|path|ur[il]|count|limit|endpoint)["']?[ \t]*[:=]`)
+// notSecret matches the start of a setting about a secret, for example its file or type.
+var notSecret = regexp.MustCompile(`(?i)^[^:=]*(token|secret|passw(or)?d|passphrase|_pass|_pwd|credentials?|key)[a-z0-9_]*_(name|type|file|path|ur[il]|count|limit|endpoint|provider|algo|algorithm)["']?[ \t]*[:=]`)
 
 // placeholder matches the values of documentation: a variable, a template, a path, a web address, or
 // words without a digit that say so.
@@ -500,7 +504,7 @@ var placeholder = regexp.MustCompile(`^(\$[A-Z_][A-Z0-9_]*|\$[A-Za-z_]+|\$[{(].*
 var (
 	valueWords = []string{"PRIVATE KEY", "sk-", "k_live_", "k_test_", "whsec_", "hf_", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "glpat-", "xox", "AKIA", "AIza", "npm_"}
 	textWords  = []string{"bearer", "basic", "://", "curl"}
-	nameWords  = []string{"token", "secret", "passw", "passphrase", "credential", "key", "authorization"} // with : or =
+	nameWords  = []string{"token", "secret", "passw", "passphrase", "_pass", "_pwd", "credential", "key", "authorization"} // with : or =
 )
 
 func containsAny(data []byte, words []string) bool {
@@ -616,7 +620,7 @@ func (s *SkillSource) Write(dir string) error {
 	return nil
 }
 
-// readRegular reads a regular file. It never waits for a named pipe.
+// readRegular reads at most limit bytes of a regular file. It never waits for a named pipe.
 func readRegular(p string, limit int64) ([]byte, error) {
 	f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
@@ -648,9 +652,12 @@ func (im *importer) instruction(p, real string) (string, error) {
 	if name := filepath.Base(real); !textFile.MatchString(name) || secretFile.MatchString(name) {
 		return "", errors.New("it is a link to a file that is not a Markdown or text file, so it can hold settings or secrets")
 	}
-	data, err := readRegular(real, maxSkillFile)
+	data, err := readRegular(real, maxSkillFile+1)
 	if err != nil {
 		return "", errors.New("FAM cannot read it: " + cause(err))
+	}
+	if len(data) > maxSkillFile {
+		return "", fmt.Errorf("it has more than %d MiB", maxSkillFile>>20)
 	}
 	if line, body, ok := bytes.Cut(data, []byte("\n")); ok && bytes.HasPrefix(line, []byte(managedPrefix)) {
 		im.out.Managed.Found = true
@@ -725,6 +732,10 @@ func (im *importer) effects(ctx context.Context) {
 		const fix = ". Fix this before the first apply"
 		for i := range im.out.Gaps {
 			if g := &im.out.Gaps[i]; g.Name == p {
+				var ce *CheckError
+				if errors.As(err, &ce) && ce.Conflict {
+					g.Reason += ". " + printable(reason(err))
+				}
 				g.Reason += fix
 				return
 			}
@@ -773,8 +784,12 @@ func (im *importer) effects(ctx context.Context) {
 		if b, ok := t.(*BlockTask); ok {
 			if c, err := check(ctx, im.env, b); err != nil {
 				stop(b.Path, err)
-			} else if c.Status == Change {
-				shell = append(shell, b.Path)
+			} else if c.Status != Change {
+				continue
+			} else if fi, err := os.Lstat(im.env.Path(b.Path)); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+				stop(b.Path, errors.New("it is a link. Apply replaces the link with a regular file: the text of the linked file with a FAM block, with mode 0644, so other users can read it. The linked file stays, but later edits there do not reach the shell"))
+			} else if err == nil {
+				shell = append(shell, b.Path) // apply creates a missing file: nothing of the user changes
 			}
 		}
 	}

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"os"
+	"path"
 	"strconv"
 	"strings"
 
@@ -174,6 +175,12 @@ func (t *SymlinkTask) Check(ctx context.Context, env *Env) (Check, error) {
 			return Check{}, fmt.Errorf("%s is a %s, not a link. FAM does not remove it", p, fi.Type)
 		}
 	}
+	if fi.Type == "link" && fi.Target == target {
+		return Check{Status: Satisfied}, nil
+	}
+	if err := t.linkProblem(ctx, env, p, target); err != nil {
+		return Check{}, err
+	}
 	switch {
 	case !fi.Exists:
 		return Check{
@@ -186,8 +193,6 @@ func (t *SymlinkTask) Check(ctx context.Context, env *Env) (Check, error) {
 				SudoKind:   "symlink",
 			},
 		}, nil
-	case fi.Type == "link" && fi.Target == target:
-		return Check{Status: Satisfied}, nil
 	case fi.Type == "link":
 		oldTarget := fi.Target
 		return Check{
@@ -219,12 +224,35 @@ func (t *SymlinkTask) Apply(ctx context.Context, env *Env) (string, error) {
 p=%[1]s
 mkdir -p -- "$(dirname -- "$p")"
 if [ -f "$p" ] && [ ! -L "$p" ]; then
-  if [ %[3]s = yes ]; then cp -p -- "$p" "$p.fam-backup-$(date +%%Y%%m%%d%%H%%M%%S)"; else echo "$p is a file" >&2; exit 1; fi
+  if [ %[3]s = yes ]; then %[4]s; cp -p -- "$p" "$b"; else echo "$p is a file" >&2; exit 1; fi
 fi
 if [ -L "$p" ] || [ -f "$p" ]; then rm -f -- "$p"; fi
-ln -s -- %[2]s "$p"`, qp, transport.Quote(target), yesNo(t.Backup))
+ln -s -- %[2]s "$p"`, qp, transport.Quote(target), yesNo(t.Backup), backupName)
 	_, err := env.ShOK(ctx, script, t.sudo, "link "+p)
 	return "linked", sudoHint(err, t.sudo, "symlink")
+}
+
+// backupName sets b to a new name for a copy of $p. It never names an existing copy.
+const backupName = `b="$p.fam-backup-$(date +%Y%m%d%H%M%S)"; while [ -e "$b" ] || [ -L "$b" ]; do b="$b-1"; done`
+
+// linkProblem returns a conflict when the link would replace its own target, because the folder of
+// one is a link to the folder of the other (for example ~/.claude to ~/.agents).
+func (t *SymlinkTask) linkProblem(ctx context.Context, env *Env, p, target string) error {
+	if path.Base(p) != path.Base(target) {
+		return nil
+	}
+	dir, want := path.Dir(p), path.Dir(target)
+	r, err := env.ShOK(ctx, fmt.Sprintf(`d=%s; if [ "$d" -ef %s ]; then echo same; elif [ -L "$d" ] && [ ! -e "$d" ]; then echo broken; fi`, transport.Quote(dir), transport.Quote(want)), t.sudo, "compare "+p)
+	if err != nil {
+		return sudoHint(err, t.sudo, "symlink")
+	}
+	switch r.Out() {
+	case "same":
+		return conflict(fmt.Sprintf("%s and %s are the same folder, because one is a link to the other. FAM needs %s as a link to %s. Make them two separate folders", dir, want, p, target))
+	case "broken":
+		return conflict(fmt.Sprintf("the folder %s is a link to a place that does not exist", dir))
+	}
+	return nil
 }
 
 func yesNo(b bool) string {
