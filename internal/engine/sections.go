@@ -167,6 +167,7 @@ func runVerify(ctx context.Context, env *Env, v VerifySpec, interactive bool) (t
 // early returns the results of startVerify, when FAM started it before all checks ended.
 func gateUpdates(ctx context.Context, mr *machineRun, pre map[Task]checked, early func() map[int][2]shellRun) (map[int][2]shellRun, error) {
 	pkgs := map[string][]*PackageTask{}
+	missing := map[string]bool{} // groups with a package that is not installed
 	satisfied := true
 	for _, s := range mr.sects {
 		if s.SkipReason != "" {
@@ -178,6 +179,9 @@ func gateUpdates(ctx context.Context, mr *machineRun, pre map[Task]checked, earl
 			}
 			if pt, ok := t.(*PackageTask); ok && pt.Updates() {
 				pkgs[pt.Group()] = append(pkgs[pt.Group()], pt)
+				if res := pre[t]; res.err != nil || res.c.Status != Satisfied {
+					missing[pt.Group()] = true
+				}
 			}
 		}
 	}
@@ -205,9 +209,11 @@ func gateUpdates(ctx context.Context, mr *machineRun, pre map[Task]checked, earl
 	cached := map[int][2]shellRun{}
 	if len(items) > 0 {
 		mr.p.Count("verifying before updates", len(items))
-		specs := make([]VerifySpec, len(items))
+		// The script of a missing program fails, and an interactive shell then searches for a package
+		// with that program, which is slow. So the first failure ends such a script.
+		specs, stopOnFail := make([]VerifySpec, len(items)), make([]bool, len(items))
 		for j, it := range items {
-			specs[j] = it.v
+			specs[j], stopOnFail[j] = it.v, it.gate && missing[it.v.Group]
 		}
 		var pairs [][2]shellRun
 		if early != nil {
@@ -216,7 +222,7 @@ func gateUpdates(ctx context.Context, mr *machineRun, pre map[Task]checked, earl
 				pairs = append(pairs, runs[it.idx])
 			}
 		} else {
-			pairs = runVerifyPairs(ctx, mr.env, mr.p, specs, func(sr shellRun) bool {
+			pairs = runVerifyPairs(ctx, mr.env, mr.p, specs, stopOnFail, func(sr shellRun) bool {
 				return sr.row.Status == "passed"
 			})
 		}
@@ -306,7 +312,7 @@ func verifyMachineWithCache(ctx context.Context, mr *machineRun, cached map[int]
 		for j, idx := range toRun {
 			specs[j] = mr.verify[idx]
 		}
-		pairs := runVerifyPairs(ctx, env, mr.p, specs, func(shellRun) bool { return true })
+		pairs := runVerifyPairs(ctx, env, mr.p, specs, nil, func(shellRun) bool { return true })
 		for j, pair := range pairs {
 			runs[toRun[j]] = pair
 		}
@@ -353,7 +359,7 @@ func verifyMachineWithCache(ctx context.Context, mr *machineRun, cached map[int]
 			return
 		}
 		done := runnable - len(reconnect)
-		again := runLoginShells(ctx, env, nil, reconnect)
+		again := runLoginShells(ctx, env, nil, reconnect, nil)
 		for i, v := range reconnect {
 			done++
 			if again[i][0].ran && again[i][0].err == nil {

@@ -19,6 +19,8 @@ type LoginCheck struct {
 	Timeout time.Duration
 	// Interactive also runs the script in an interactive shell with a terminal, at the same time.
 	Interactive bool
+	// StopOnFail runs the interactive shell after the first shell, and only when that one passes.
+	StopOnFail bool
 	// NewConnection means that the script must see a connection that is newer than the last change.
 	NewConnection bool
 }
@@ -53,11 +55,12 @@ func ttyOutput(b []byte) []byte { return bytes.ReplaceAll(b, []byte("\r\n"), []b
 
 // LoginItem is one LoginCheck on the wire.
 type LoginItem struct {
-	Key       string `json:"key"`
-	Plain     string `json:"plain"`
-	TTY       string `json:"tty,omitempty"`
-	TimeoutMS int64  `json:"timeout_ms,omitempty"`
-	NewConn   bool   `json:"new_conn,omitempty"`
+	Key        string `json:"key"`
+	Plain      string `json:"plain"`
+	TTY        string `json:"tty,omitempty"`
+	TimeoutMS  int64  `json:"timeout_ms,omitempty"`
+	StopOnFail bool   `json:"stop_on_fail,omitempty"`
+	NewConn    bool   `json:"new_conn,omitempty"`
 }
 
 // MarkChanged implements ConnTracker.
@@ -124,7 +127,7 @@ func (s *SSH) RunLoginShells(ctx context.Context, checks []LoginCheck, onResult 
 		if c.NewConnection && changed {
 			continue
 		}
-		it := LoginItem{Key: strconv.Itoa(i), Plain: loginCommand(c.Script, false), TimeoutMS: c.Timeout.Milliseconds(), NewConn: c.NewConnection}
+		it := LoginItem{Key: strconv.Itoa(i), Plain: loginCommand(c.Script, false), TimeoutMS: c.Timeout.Milliseconds(), StopOnFail: c.StopOnFail, NewConn: c.NewConnection}
 		if c.Interactive {
 			it.TTY = loginCommand(c.Script, true)
 		}

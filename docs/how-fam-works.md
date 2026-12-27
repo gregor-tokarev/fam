@@ -294,7 +294,7 @@ Cargo uses `--root ~/.local`. Go uses `GOBIN=~/.local/bin`. Vite+ uses `--force`
 
 ### Updates
 
-A package with an `update` command (or a `package` of a manager with an update) can update on each apply. An update can take minutes, for example a Cargo package that builds from source. So before the apply loop, `fam apply` runs the `fresh_shell` verify scripts of each bundle and agent with such a package, in both shells, at the same time. When all checks are satisfied, FAM runs all verify scripts here, and uses the results in step 7 when nothing changes:
+A package with an `update` command (or a `package` of a manager with an update) can update on each apply. An update can take minutes, for example a Cargo package that builds from source. So before the apply loop, `fam apply` runs the `fresh_shell` verify scripts of each bundle and agent with such a package, in both shells, at the same time. When a package of the bundle or agent is not installed, the interactive shell starts only after the first shell passes: the script usually fails there, and an interactive shell can search slowly for a missing program. When all checks are satisfied, FAM runs all verify scripts here, and uses the results in step 7 when nothing changes:
 
 - All scripts pass: the tools work, and FAM skips the updates of the bundle. The result shows `verify passed, update skipped`.
 - A script fails: the updates of the bundle run, as before.

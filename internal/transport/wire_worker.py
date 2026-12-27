@@ -1139,16 +1139,22 @@ def tagged(res):
 
 
 def do_login_shells(rid, req, cancel_evt):
-    # Runs each item in new login shells, without and with a terminal, at the same time. A shell
-    # without a result did not run: the client then uses SSH.
+    # Runs each item in new login shells, without and with a terminal, at the same time. With
+    # stop_on_fail, the shell with a terminal runs after the other one, and only when that one
+    # passes. A shell without a result did not run: the client then uses SSH.
     if LOGIN_ENV is None or env_stale():
         send({"id": rid, "done": True, "stale": True})
         return
     # macOS keeps users and groups in a database, not in the watched files.
     conn_same = sys.platform != "darwin" and _snapshot_conn() == CONN_SNAPSHOT
 
-    def run_shell(job):
-        it, shell = job
+    def run_job(job):
+        it, shells = job
+        for shell in shells:
+            if run_shell(it, shell) != 0:
+                return
+
+    def run_shell(it, shell):
         timeout_ms = int(it.get("timeout_ms", 0))
         if is_canceled(cancel_evt):
             return
@@ -1170,16 +1176,20 @@ def do_login_shells(rid, req, cancel_evt):
             "duration_ms": dur_ms,
             "timed_out": timed_out,
         }})
+        return code
 
-    jobs = [(it, shell) for it in req.get("items") or [] for shell in ("plain", "tty") if it.get(shell)]
+    jobs = []
+    for it in req.get("items") or []:
+        shells = [shell for shell in ("plain", "tty") if it.get(shell)]
+        jobs += [(it, shells)] if it.get("stop_on_fail") else [(it, [shell]) for shell in shells]
     first = [j for j in jobs if not j[0].get("new_conn")]
     if first:
         with concurrent.futures.ThreadPoolExecutor(max_workers=min(LOGIN_PARALLEL, len(first))) as lp:
-            list(lp.map(run_shell, first))
+            list(lp.map(run_job, first))
     if conn_same:
         for j in jobs:
             if j[0].get("new_conn"):
-                run_shell(j)
+                run_job(j)
     send({"id": rid, "done": True})
 
 
