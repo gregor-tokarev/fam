@@ -327,7 +327,7 @@ func runMachine(ctx context.Context, opts Options, mr *machineRun, cockpitFacts 
 	var f facts.Facts
 	var err error
 	var oldSecrets []byte
-	var oldSecretsKnown bool
+	var oldSecretsKnown, secretsUnreadable bool
 
 	var specSpec *config.Spec
 	var specEnv *Env
@@ -362,6 +362,7 @@ func runMachine(ctx context.Context, opts Options, mr *machineRun, cockpitFacts 
 			specHit = boot.SpecHit
 			f, err = facts.Parse(ctx, t, factsRes, m.Name, m.Cockpit, m.Tags)
 			oldSecretsKnown = true
+			secretsUnreadable = boot.SecretsUnreadable
 			if !boot.SecretsExists {
 				oldSecrets = nil
 			}
@@ -406,6 +407,10 @@ func runMachine(ctx context.Context, opts Options, mr *machineRun, cockpitFacts 
 		oldValues = append(oldValues, s.Value)
 	}
 	addSecrets(oldValues, output.Known{Paths: []string{f.Home}, Names: []string{f.User, f.Hostname}})
+	if secretsUnreadable {
+		setError(mr.res, fmt.Errorf("FAM cannot read ~/%s on this machine, so it cannot hide the old secrets in the output: it is not a regular file, or the user has no permission. Remove it, then run FAM again", secretsFile))
+		return
+	}
 	if oldErr != nil {
 		setError(mr.res, fmt.Errorf("FAM cannot read the old secrets in ~/%s on this machine, so it cannot hide them in the output: %w. Remove the file, then run FAM again", secretsFile, oldErr))
 		return

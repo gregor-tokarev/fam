@@ -308,15 +308,16 @@ func (p *Pool) WarmBootstrap(ctx context.Context, machine, target, sshConfig, ex
 		w = &daemonWire{sock: sock, machine: machine, target: target, sshConfig: sshConfig, sessionKey: resp.SessionKey, controlSock: resp.ControlSock, login: resp.LoginShells}
 	}
 	return transport.BootstrapResult{
-		FactsRes:      resp.FactsRes,
-		SecretsData:   resp.SecretsData,
-		SecretsExists: resp.SecretsExists,
-		SpecHit:       resp.SpecHit,
-		SpecResults:   resp.SpecResults,
-		HasWire:       resp.HasWire,
-		ConnChanged:   resp.ConnChanged,
-		SessionKey:    resp.SessionKey,
-		ControlSock:   resp.ControlSock,
+		FactsRes:          resp.FactsRes,
+		SecretsData:       resp.SecretsData,
+		SecretsExists:     resp.SecretsExists,
+		SecretsUnreadable: resp.SecretsUnreadable,
+		SpecHit:           resp.SpecHit,
+		SpecResults:       resp.SpecResults,
+		HasWire:           resp.HasWire,
+		ConnChanged:       resp.ConnChanged,
+		SessionKey:        resp.SessionKey,
+		ControlSock:       resp.ControlSock,
 	}, w, lease, nil
 }
 

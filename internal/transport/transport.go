@@ -192,9 +192,11 @@ type BootstrapResult struct {
 	FactsRes      Result
 	SecretsData   []byte
 	SecretsExists bool
-	SpecHit       bool
-	SpecResults   map[string]WireResp
-	HasWire       bool
+	// SecretsUnreadable is true when something is at the path, but FAM cannot read it as a file.
+	SecretsUnreadable bool
+	SpecHit           bool
+	SpecResults       map[string]WireResp
+	HasWire           bool
 	// ConnChanged is true when FAM changed the machine after the connection was opened.
 	ConnChanged bool
 	SessionKey  string

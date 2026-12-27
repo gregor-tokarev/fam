@@ -22,7 +22,7 @@ type secretSource struct {
 	Warnings []string
 }
 
-// loadSecrets reads the secrets, and stops on a secret that FAM could not read back from a machine.
+// loadSecrets reads the secrets, and stops on a secret that is too long for a machine.
 func loadSecrets(ctx context.Context, sec *pklbase.Secrets, projectBase string, refresh, offline bool) (secretSource, error) {
 	out, err := readSecrets(ctx, sec, projectBase, refresh, offline)
 	if err == nil {

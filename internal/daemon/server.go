@@ -559,16 +559,17 @@ func (s *server) handleConn(parentCtx context.Context, conn net.Conn) {
 			s.evictIfGen(ps, gen)
 		}
 		resp := rpcResp{
-			FactsRes:      res.FactsRes,
-			SecretsData:   res.SecretsData,
-			SecretsExists: res.SecretsExists,
-			SpecHit:       res.SpecHit,
-			SpecResults:   res.SpecResults,
-			HasWire:       res.HasWire,
-			LoginShells:   ssh.ReloadsShellEnv(),
-			ConnChanged:   res.ConnChanged,
-			SessionKey:    ps.key,
-			ControlSock:   res.ControlSock,
+			FactsRes:          res.FactsRes,
+			SecretsData:       res.SecretsData,
+			SecretsExists:     res.SecretsExists,
+			SecretsUnreadable: res.SecretsUnreadable,
+			SpecHit:           res.SpecHit,
+			SpecResults:       res.SpecResults,
+			HasWire:           res.HasWire,
+			LoginShells:       ssh.ReloadsShellEnv(),
+			ConnChanged:       res.ConnChanged,
+			SessionKey:        ps.key,
+			ControlSock:       res.ControlSock,
 		}
 		fillErr(&resp, err)
 		writeResp(conn, resp)

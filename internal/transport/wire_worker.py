@@ -1222,9 +1222,61 @@ def _run_spec_reqs(sub_reqs, rid, cancel_evt, on_item):
                 on_item(skey, res)
 
 
+def read_secrets(rel):
+    """Returns (data, unreadable). data is None when the file is missing or unreadable."""
+    path = os.path.join(os.path.expanduser("~"), rel)
+    try:
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return None, False
+    except OSError:
+        return None, True
+    if not os.path.isfile(path):
+        return None, True
+    try:
+        with open(path, "rb") as sf:
+            return sf.read(), False
+    except OSError:
+        return None, True
+
+
+SECRET_NAME_RE = re.compile(rb"[A-Za-z_][A-Za-z0-9_]*\Z")
+
+
+def secrets_as_written(data):
+    """Reports whether each line has the form that secrets.Render writes.
+
+    The cockpit can then parse the file. In another file it possibly cannot, and it must stop
+    before a script runs. So the worker runs no speculative check, and the cockpit decides.
+    """
+    for line in data.split(b"\n"):
+        if not line or line.startswith(b"#"):
+            continue
+        name, eq, value = line.partition(b"=")
+        inner = value[1:-1].replace(b"'\\''", b"")
+        if (
+            not eq
+            or len(line) >= 1 << 20
+            or not name.startswith(b"export ")
+            or not SECRET_NAME_RE.match(name[len(b"export "):])
+            or len(value) < 2
+            or value[:1] != b"'"
+            or value[-1:] != b"'"
+            or b"'" in inner
+            or re.search(rb"[\x00-\x08\x0a-\x1f\x7f]", inner)
+        ):
+            return False
+    return True
+
+
+def spec_allowed(data, unreadable):
+    return not unreadable and (data is None or secrets_as_written(data))
+
+
 def do_spec_batch(rid, req, cancel_evt):
     expected = req.get("facts_sha", "")
-    if not expected or expected != FACTS_SHA:
+    rel = req.get("secrets_rel", "")
+    if not expected or expected != FACTS_SHA or (rel and not spec_allowed(*read_secrets(rel))):
         send({"id": rid, "done": True, "stale": True})
         return
     _run_spec_reqs(
@@ -1247,18 +1299,9 @@ def do_warm_bootstrap(rid, req, cancel_evt):
     with EXEC_SEM:
         fcode, fout, ferr, fdur, fto = run_subproc(["sh", "-c", facts_script], timeout_ms=120000, env=WORK_ENV, rid=rid, cancel_evt=cancel_evt)
     live_sha = hashlib.sha256(fout.rstrip(b"\r\n")).hexdigest() if fcode == 0 else ""
-    sec_exists = False
-    sec_b64 = ""
-    if secrets_rel:
-        sec_path = os.path.join(os.path.expanduser("~"), secrets_rel)
-        try:
-            if os.path.isfile(sec_path) and os.access(sec_path, os.R_OK):
-                with open(sec_path, "rb") as sf:
-                    sec_b64 = base64.b64encode(sf.read()).decode("ascii")
-                sec_exists = True
-        except OSError:
-            pass
+    sec_data, sec_unreadable = read_secrets(secrets_rel) if secrets_rel else (None, False)
     spec_hit = bool(expected_sha and live_sha == expected_sha and fcode == 0)
+    spec_hit = spec_hit and spec_allowed(sec_data, sec_unreadable)
     spec_results = {}
     if spec_hit and sub_reqs:
         _run_spec_reqs(sub_reqs, rid, cancel_evt, lambda skey, res: spec_results.__setitem__(skey, res))
@@ -1268,8 +1311,9 @@ def do_warm_bootstrap(rid, req, cancel_evt):
         "stderr_b64": base64.b64encode(ferr).decode("ascii"),
         "duration_ms": fdur,
         "timed_out": fto,
-        "exists": sec_exists,
-        "data_b64": sec_b64,
+        "exists": sec_data is not None,
+        "unreadable": sec_unreadable,
+        "data_b64": base64.b64encode(sec_data or b"").decode("ascii"),
         "spec_hit": spec_hit,
         "spec_results": spec_results,
     }

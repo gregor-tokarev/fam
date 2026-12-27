@@ -80,12 +80,16 @@ func inside(p, base string) bool {
 // maxLine is the size of the longest line that Parse reads, with its new line.
 const maxLine = 1 << 20
 
-// CheckSize stops on a secret that Render writes as a line that Parse cannot read back. FAM reads
-// the file of a machine again to hide the old values. The quotes of the shell can make a line longer.
+// maxVariable is the limit of Linux for one environment variable: NAME=value and its end byte.
+// With a larger variable, a shell cannot start any program.
+const maxVariable = 128 << 10
+
+// CheckSize stops on a secret that is too large for an environment variable on Linux. A smaller
+// secret always fits into maxLine, also with the quotes of Render, so Parse can read it back.
 func CheckSize(list []Secret) error {
 	for _, s := range list {
-		if len(renderLine(s)) > maxLine {
-			return fmt.Errorf("the value of the secret %s is too long. FAM writes it as one line with shell quotes, and this line must not be longer than 1 MiB", s.Name)
+		if len(s.Name)+len("=")+len(s.Value)+1 > maxVariable {
+			return fmt.Errorf("the secret %s is too long. The name and the value must fit into 128 KiB (131072 bytes), because Linux starts no program with a larger environment variable", s.Name)
 		}
 	}
 	return nil
@@ -267,13 +271,9 @@ func Render(list []Secret) []byte {
 	var b strings.Builder
 	b.WriteString(Header)
 	for _, s := range list {
-		b.WriteString(renderLine(s))
+		fmt.Fprintf(&b, "export %s='%s'\n", s.Name, strings.ReplaceAll(s.Value, "'", `'\''`))
 	}
 	return []byte(b.String())
-}
-
-func renderLine(s Secret) string {
-	return fmt.Sprintf("export %s='%s'\n", s.Name, strings.ReplaceAll(s.Value, "'", `'\''`))
 }
 
 // Names returns the sorted variable names.

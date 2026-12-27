@@ -72,6 +72,7 @@ type WireResp struct {
 	ID          uint64              `json:"id"`
 	Err         string              `json:"err,omitempty"`
 	Exists      bool                `json:"exists,omitempty"`
+	Unreadable  bool                `json:"unreadable,omitempty"`
 	IsDir       bool                `json:"is_dir,omitempty"`
 	Managed     bool                `json:"managed,omitempty"`
 	NotRegular  bool                `json:"not_regular,omitempty"`
