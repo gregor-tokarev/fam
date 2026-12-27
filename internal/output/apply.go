@@ -261,7 +261,10 @@ func changes(ts []TaskResult) string {
 		verb = "remove "
 	}
 	for _, t := range ts {
-		removes := t.Remove && t.Kind != "script"              // The name of a script tells what it does.
+		removes := strings.HasPrefix(t.Detail, "remove")
+		if t.Status == "change" {
+			removes = t.Remove && t.Kind != "script" // The name of a script tells what it does.
+		}
 		detailed := strings.Contains(t.Detail, "saves a copy") // Of a file of the user.
 		switch t.Kind {
 		case "package", "github-release", "service", "linger", "skills":
