@@ -194,7 +194,22 @@ The secrets file on the cockpit has `NAME=value` lines. Empty lines and lines th
 - a file with a mode other than `0600`, or a file inside the project base,
 - a value with a new line or another control character, an open quote, or `\n`.
 
-FAM writes the values as `export NAME='value'` with `'\''` for a single quote. The plan shows the names. The run log, the text output, JSON, and TOON replace each secret value with `[secret]`. The secrets file goes to the machine through stdin, so it is never in a command line or a log. FAM also hides the old values that it finds in the secrets file of a machine (after a rotation, scripts still load them), and the forms in which a value appears in output: without its outer spaces, and with `'\''` for a single quote.
+FAM writes the values as `export NAME='value'` with `'\''` for a single quote. The plan shows the names. The run log, the text output, JSON, and TOON replace each secret value with `[secret]` (see [What FAM hides](#what-fam-hides)). The secrets file goes to the machine through stdin, so it is never in a command line or a log. FAM also hides the old values that it finds in the secrets file of a machine (after a rotation, scripts still load them), and the forms in which a value appears in output: without its outer spaces, and with `'\''` for a single quote.
+
+### What FAM hides
+
+A secret can have the same value as normal text, for example the user name. What FAM hides depends on where the text comes from:
+
+| Text | Secret values |
+|---|---|
+| Script output, errors, and the commands, output, and errors in the run log | FAM hides every match, also inside a path. |
+| Task details (one can be a line of script output) | FAM hides every match, except a part of the home directory or of the project base. |
+| Task names, verify names, and units | As task details. The user, hostname, address, and name of a machine also stay readable. |
+| The path of the run log, the facts, machine names, SSH targets, tags, and bundle names | FAM shows them as they are. |
+
+A value that starts in the home directory and is longer than it, for example `me/key.json` in `/home/me/key.json`, is hidden everywhere in the first three rows.
+
+`fam check`, `fam plan`, and `fam apply` warn when the value of a secret is the same as a public fact of a machine: its name, user, address, home, hostname, system, or a tag. `fam check` knows only the facts in the config and the facts of the cockpit. The warning names the secret, not the fact. Such a value is usually not a secret: move it to the `env` of a bundle. If it is a secret, for example a password that is the user name, change it.
 
 ### Infisical
 

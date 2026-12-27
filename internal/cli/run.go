@@ -91,14 +91,14 @@ func runMode(cmd *cobra.Command, opts *Options, mode engine.Mode) error {
 			}
 		}()
 		eo.Observer = log.Observer()
-		eo.OnSecrets = log.SetSecrets
+		eo.OnRedactor = log.SetRedactor
 	} else {
 		fmt.Fprintf(os.Stderr, "fam: no run log: %v\n", logErr)
 	}
 	res := engine.Run(cmd.Context(), eo)
 	rep.Stop()
 	if logErr == nil {
-		res.LogFile = log.String(log.Path())
+		res.LogFile = log.Path()
 		log.Result(res)
 	}
 	format := output.Text

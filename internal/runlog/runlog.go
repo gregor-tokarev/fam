@@ -51,17 +51,17 @@ func Open(runID string) (*Log, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Log{f: f, path: p, rd: output.NewRedactor(nil)}, nil
+	return &Log{f: f, path: p, rd: &output.Redactor{}}, nil
 }
 
 // Path is the file path.
 func (l *Log) Path() string { return l.path }
 
-// SetSecrets sets the values that the log hides.
-func (l *Log) SetSecrets(values []string) {
+// SetRedactor sets the redactor for the secret values in the log.
+func (l *Log) SetRedactor(rd *output.Redactor) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.rd = output.NewRedactor(values)
+	l.rd = rd
 }
 
 type entry struct {
@@ -87,13 +87,6 @@ func (l *Log) write(v any) {
 	l.entries = append(l.entries, v)
 }
 
-// String hides the secret values in s.
-func (l *Log) String(s string) string {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.rd.String(s)
-}
-
 // flush writes the entries as JSON lines. It hides the secret values field by field before
 // the encoding, so each line stays valid JSON. FAM keeps the first write error.
 func (l *Log) flush() {
@@ -102,7 +95,7 @@ func (l *Log) flush() {
 	for _, v := range l.entries {
 		if e, ok := v.(entry); ok {
 			rd := l.rd.String
-			e.Machine, e.Label, e.Script, e.Stdout, e.Stderr, e.Error = rd(e.Machine), rd(e.Label), rd(e.Script), rd(e.Stdout), rd(e.Stderr), rd(e.Error)
+			e.Label, e.Script, e.Stdout, e.Stderr, e.Error = l.rd.Name(e.Label), rd(e.Script), rd(e.Stdout), rd(e.Stderr), rd(e.Error)
 			v = e
 		}
 		b, err := json.Marshal(v)

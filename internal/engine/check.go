@@ -5,7 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
+	"os/user"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -42,17 +45,32 @@ func CheckProject(ctx context.Context, project *Project) (result CheckResult) {
 	result.Problems = []Problem{}
 	result.Machines = []config.Machine{}
 	seen := map[string]bool{}
-	redactor := output.NewRedactor(nil)
+	home, _ := os.UserHomeDir()
+	known := output.Known{Paths: []string{home, project.Base}}
+	redactor := output.NewRedactor(nil, known)
+	addProblem := func(p Problem) {
+		key := fmt.Sprintf("%s:%s:%d:%s", p.Severity, p.File, p.Line, p.Message)
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		result.Problems = append(result.Problems, p)
+		if p.Severity == "error" {
+			result.Errors++
+		} else {
+			result.Warnings++
+		}
+	}
 	add := func(severity, file string, err error) {
 		if err == nil {
 			return
 		}
-		p := Problem{Severity: severity, File: file, Message: redactor.String(err.Error())}
+		p := Problem{Severity: severity, File: file, Message: redactor.Detail(err.Error())}
 		var ee *config.EvalError
 		if errors.As(err, &ee) {
 			p.File = ee.Path
-			p.Pkl = redactor.String(ee.Err.Error())
-			if m := pklPosition.FindStringSubmatch(p.Pkl); len(m) > 0 {
+			p.Pkl = redactor.Detail(ee.Err.Error())
+			if m := pklPosition.FindStringSubmatch(ee.Err.Error()); len(m) > 0 {
 				p.File = m[2]
 				if u, e := url.Parse(p.File); e == nil && u.Scheme == "file" {
 					p.File = u.Path
@@ -70,17 +88,7 @@ func CheckProject(ctx context.Context, project *Project) (result CheckResult) {
 				p.Message = strings.TrimSuffix(p.Message, ".") + ". " + h
 			}
 		}
-		key := fmt.Sprintf("%s:%s:%d:%s", p.Severity, p.File, p.Line, p.Message)
-		if seen[key] {
-			return
-		}
-		seen[key] = true
-		result.Problems = append(result.Problems, p)
-		if severity == "error" {
-			result.Errors++
-		} else {
-			result.Warnings++
-		}
+		addProblem(p)
 	}
 	defer func() { result.OK = result.Errors == 0 }()
 	pkg, err := schema.Current()
@@ -124,7 +132,7 @@ func CheckProject(ctx context.Context, project *Project) (result CheckResult) {
 	} else if sec != nil {
 		// Check never calls Infisical: it uses the cache of the last plan or apply.
 		src, err := loadSecrets(ctx, sec, project.Base, false, true)
-		redactor = output.NewRedactor(src.values())
+		redactor = output.NewRedactor(src.values(), known)
 		list = src.List
 		secretsOK = err == nil
 		switch {
@@ -132,6 +140,19 @@ func CheckProject(ctx context.Context, project *Project) (result CheckResult) {
 			add("warning", project.ConfigPath, fmt.Errorf("%v. Check does not call Infisical, so it does not compare the required secret names. Run `fam plan` once", err))
 		case err != nil:
 			add("error", sourceFile(sec, project.ConfigPath), err)
+		}
+	}
+	for _, m := range machines {
+		var f *facts.Facts
+		if m.IsCockpit() {
+			f = &facts.Facts{Home: home}
+			f.Hostname, _ = os.Hostname()
+			if u, err := user.Current(); err == nil {
+				f.User = u.Username
+			}
+		}
+		for _, message := range publicSecrets(list, publicFacts(m, f)) {
+			addProblem(Problem{Severity: "warning", File: project.ConfigPath, Message: message})
 		}
 	}
 	if len(machines) == 0 {
@@ -225,6 +246,29 @@ func missingSecrets(spec *config.Spec, list []secrets.Secret) []string {
 				messages = append(messages, fmt.Sprintf("bundle %s needs secret %s, but the config secrets do not supply it", u.Bundle.Name, name))
 				seen[name] = true
 			}
+		}
+	}
+	return messages
+}
+
+// publicFacts are the facts of a machine that FAM shows by design. f can be nil.
+func publicFacts(m config.Machine, f *facts.Facts) []string {
+	out := append([]string{m.Name, m.User, m.Address, m.Target()}, m.Tags...)
+	if f != nil {
+		out = append(out, f.User, f.Home, f.Hostname, f.OS, f.Distro, f.DistroVersion, f.Arch)
+	}
+	return out
+}
+
+// publicSecrets warns about each secret with the same value as a public fact. The warning names
+// the secret, but not the fact: the fact is the value.
+func publicSecrets(list []secrets.Secret, public []string) []string {
+	var messages []string
+	for _, s := range list {
+		if v := strings.TrimSpace(s.Value); v != "" && slices.Contains(public, v) {
+			messages = append(messages, fmt.Sprintf("the value of secret %s is also public text, for example a user name, a hostname, or a tag. "+
+				"FAM shows that text for the machine, and hides it in script output and errors. "+
+				"If the value is not a secret, move it to the `env` of a bundle. If it is a secret, change it", s.Name))
 		}
 	}
 	return messages

@@ -48,8 +48,8 @@ type Options struct {
 	// Reporter shows the stages and the tasks while the run runs. It can be nil.
 	Reporter *progress.Reporter
 	RunID    string
-	// OnSecrets receives the secret values, so that the run log can hide them.
-	OnSecrets func(values []string)
+	// OnRedactor receives the redactor for the secret values, so that the run log can hide them.
+	OnRedactor func(*output.Redactor)
 	// RefreshSecrets reads the secrets from Infisical also when the cache is fresh.
 	RefreshSecrets bool
 	// Update runs the update command of each package. Without it, apply skips the updates of a
@@ -134,27 +134,48 @@ func Run(ctx context.Context, opts Options) *output.Run {
 	// it finds in the secrets file of each machine (after a rotation, scripts still see them).
 	var secretMu sync.Mutex
 	var hidden []string
-	addSecrets := func(values []string) {
+	known := output.Known{Paths: []string{local.Home, opts.Project.Base}, Names: []string{local.User, local.Hostname}}
+	for _, m := range machines {
+		known.Names = append(known.Names, m.Name, m.User, m.Address)
+	}
+	redactor := output.NewRedactor(nil, known)
+	// addSecrets also adds the facts of a machine to the text that stays readable.
+	addSecrets := func(values []string, f facts.Facts) {
 		secretMu.Lock()
 		defer secretMu.Unlock()
 		hidden = append(hidden, values...)
-		opts.Reporter.SetSecrets(hidden)
-		if opts.OnSecrets != nil {
-			opts.OnSecrets(append([]string{}, hidden...))
+		known.Paths = append(known.Paths, f.Home)
+		known.Names = append(known.Names, f.User, f.Hostname)
+		redactor = output.NewRedactor(hidden, known)
+		opts.Reporter.SetRedactor(redactor)
+		if opts.OnRedactor != nil {
+			opts.OnRedactor(redactor)
 		}
 	}
+	var secretList []secrets.Secret
 	defer func() {
 		secretMu.Lock()
 		defer secretMu.Unlock()
-		output.Redact(res, hidden)
+		output.Redact(res, redactor)
+		if opts.Mode == ModeVerify {
+			return
+		}
+		// After Redact: a secret value can also be a word of the warning.
+		for i := range res.Machines {
+			r := &res.Machines[i]
+			for _, m := range machines {
+				if m.Name == r.Name {
+					r.Warnings = append(r.Warnings, publicSecrets(secretList, publicFacts(m, r.Facts))...)
+				}
+			}
+		}
 	}()
-	var secretList []secrets.Secret
 	var secretWarnings []string
 	if sec != nil {
 		opts.Reporter.Step("reading the secrets")
 		src, err := loadSecrets(ctx, sec, opts.Project.Base, opts.RefreshSecrets, false)
 		// Hide the credentials also when the read failed.
-		addSecrets(src.values())
+		addSecrets(src.values(), local)
 		if err != nil {
 			return fail(err)
 		}
@@ -259,7 +280,7 @@ func setError(r *output.MachineResult, err error) {
 	}
 }
 
-func runMachine(ctx context.Context, opts Options, mr *machineRun, cockpitFacts facts.Facts, secretList []secrets.Secret, addSecrets func([]string), evalSpec evalSpecFunc) {
+func runMachine(ctx context.Context, opts Options, mr *machineRun, cockpitFacts facts.Facts, secretList []secrets.Secret, addSecrets func([]string, facts.Facts), evalSpec evalSpecFunc) {
 	m := mr.m
 	var t transport.Transport
 	if m.IsCockpit() {
@@ -353,15 +374,13 @@ func runMachine(ctx context.Context, opts Options, mr *machineRun, cockpitFacts 
 			oldSecrets = data
 		}
 	}
-	if len(oldSecrets) > 0 {
-		if old, err := secrets.Parse(oldSecrets); err == nil {
-			values := make([]string, 0, len(old))
-			for _, s := range old {
-				values = append(values, s.Value)
-			}
-			addSecrets(values)
+	var oldValues []string
+	if old, err := secrets.Parse(oldSecrets); err == nil {
+		for _, s := range old {
+			oldValues = append(oldValues, s.Value)
 		}
 	}
+	addSecrets(oldValues, f)
 
 	// 3. Evaluate Pkl for this machine (or reuse the verified speculative evaluation).
 	var spec *config.Spec
