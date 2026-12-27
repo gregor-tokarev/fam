@@ -34,6 +34,7 @@ type Options struct {
 	RefreshSecrets   bool
 	NoProgress       bool
 	Update           bool
+	Verbose          bool
 }
 
 // ExitError carries an exit code without an extra message.

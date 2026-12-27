@@ -1,0 +1,218 @@
+package output
+
+import (
+	"fmt"
+	"io"
+	"strings"
+)
+
+// Colors of the apply result.
+const (
+	red    = "31"
+	green  = "32"
+	yellow = "33"
+	bold   = "1"
+	dim    = "2"
+)
+
+type painter bool
+
+func (p painter) paint(color, s string) string {
+	if !p {
+		return s
+	}
+	return "\x1b[" + color + "m" + s + "\x1b[0m"
+}
+
+// WriteApply writes the short result of an apply for a person: only what changed, what failed,
+// and what needs attention. Machines with the same result share one entry. WriteText writes all
+// tasks.
+func WriteApply(w io.Writer, r *Run, color bool) {
+	p := painter(color)
+	type entry struct{ mark, names, result, body string }
+	var entries []*entry
+	seen := map[string]*entry{}
+	for i := range r.Machines {
+		m := &r.Machines[i]
+		mark, result := p.headline(m)
+		body := p.machine(m)
+		key := mark + result + "\n" + body
+		if e := seen[key]; e != nil {
+			e.names += ", " + m.Name
+			continue
+		}
+		e := &entry{mark, m.Name, result, body}
+		seen[key] = e
+		entries = append(entries, e)
+	}
+	for _, e := range entries {
+		fmt.Fprintf(w, "%s %s  %s\n%s", e.mark, p.paint(bold, e.names), e.result, e.body)
+		if e.body != "" {
+			fmt.Fprintln(w)
+		}
+	}
+	if r.Error != "" {
+		fmt.Fprintf(w, "%s %s\n", p.paint(red, "✗"), r.Error)
+	}
+	if n := len(r.Machines); n > 0 {
+		c := r.Summary
+		parts := []string{count(n, "machine"), fmt.Sprintf("%d changed", c.Changed), fmt.Sprintf("%d unchanged", c.Unchanged)}
+		parts = append(parts, problems(c)...)
+		parts = append(parts, count(c.VerifyOK, "check")+" passed", r.Duration)
+		fmt.Fprintln(w, strings.Join(parts, " · "))
+	}
+	if r.LogFile != "" {
+		fmt.Fprintln(w, p.paint(dim, "Run log: "+r.LogFile))
+	}
+}
+
+// headline is the mark and the result of a machine in a few words.
+func (p painter) headline(m *MachineResult) (mark, result string) {
+	var parts []string
+	if m.Counts.Changed > 0 {
+		parts = append(parts, fmt.Sprintf("%d changed", m.Counts.Changed))
+	}
+	parts = append(parts, problems(m.Counts)...)
+	switch m.Status {
+	case "ok", "changed":
+		if m.Counts.Changed == 0 {
+			parts = append([]string{"no changes"}, parts...)
+		}
+		return p.paint(green, "✓"), strings.Join(parts, ", ")
+	case "conflict":
+		return p.paint(yellow, "!"), strings.Join(parts, ", ")
+	}
+	if len(parts) == 0 {
+		parts = []string{m.ErrorKind + " error"}
+	}
+	return p.paint(red, "✗"), strings.Join(parts, ", ")
+}
+
+// problems names the counts that are not zero and that a person must see.
+func problems(c Counts) []string {
+	var out []string
+	if n := c.Failed + c.Error; n > 0 {
+		out = append(out, fmt.Sprintf("%d failed", n))
+	}
+	if c.Conflict > 0 {
+		out = append(out, count(c.Conflict, "conflict"))
+	}
+	if c.Skipped > 0 {
+		out = append(out, fmt.Sprintf("%d skipped", c.Skipped))
+	}
+	if c.VerifyBad > 0 {
+		out = append(out, count(c.VerifyBad, "check")+" failed")
+	}
+	return out
+}
+
+// machine is the part of the result below the headline: one line for each bundle with changes,
+// and each problem with its full error.
+func (p painter) machine(m *MachineResult) string {
+	var b strings.Builder
+	line := func(color, mark, s string) { fmt.Fprintf(&b, "    %s %s\n", p.paint(color, mark), s) }
+	text := func(s string) {
+		for _, l := range strings.Split(strings.TrimRight(s, "\n"), "\n") {
+			fmt.Fprintf(&b, "        %s\n", l)
+		}
+	}
+	for _, s := range m.Warnings {
+		line(yellow, "!", s)
+	}
+	width := 0
+	for _, t := range m.Tasks {
+		if t.Status == "changed" {
+			width = max(width, len([]rune(groupName(t.Group))))
+		}
+	}
+	for i := 0; i < len(m.Tasks); {
+		group := m.Tasks[i].Group
+		var changed, rest []TaskResult
+		for ; i < len(m.Tasks) && m.Tasks[i].Group == group; i++ {
+			if t := m.Tasks[i]; t.Status == "changed" {
+				changed = append(changed, t)
+			} else {
+				rest = append(rest, t)
+			}
+		}
+		if len(changed) > 0 {
+			line(green, "+", fmt.Sprintf("%-*s  %s", width, groupName(group), changes(changed)))
+		}
+		for _, t := range rest {
+			switch {
+			case t.Status == "failed" || t.Status == "conflict":
+				color, mark := red, "✗"
+				if t.Status == "conflict" {
+					color, mark = yellow, "!"
+				}
+				s := groupName(group) + ": " + t.Kind + " " + t.Name
+				if t.Detail != "" {
+					s += ": " + t.Detail
+				}
+				line(color, mark, s)
+				text(t.Error)
+			case t.Status == "skipped" && t.Kind == "bundle":
+				line(dim, "-", groupName(group)+": "+t.Detail)
+			}
+		}
+	}
+	for _, rs := range m.Restarts {
+		if rs.Status == "failed" {
+			line(red, "✗", fmt.Sprintf("restart %s (%s)", rs.Unit, rs.Scope))
+			text(rs.Error)
+		} else {
+			line(green, "+", fmt.Sprintf("%s %s (%s)", rs.Status, rs.Unit, rs.Scope))
+		}
+	}
+	for _, v := range m.Verify {
+		switch v.Status {
+		case "failed":
+			line(red, "✗", fmt.Sprintf("%s: check %q: exit code %d (%s, %s)", groupName(v.Bundle), v.Name, v.Code, v.Event, v.Shell))
+			if v.Output != "" {
+				text(v.Output)
+			}
+		case "skipped":
+			line(dim, "-", fmt.Sprintf("%s: check %q: %s", groupName(v.Bundle), v.Name, v.Output))
+		}
+	}
+	if m.Error != "" {
+		line(red, "✗", strings.ReplaceAll(m.Error, "\n", "\n      "))
+	}
+	return b.String()
+}
+
+// changes describes the changed tasks of one bundle on one line. Programs keep their versions.
+// Other kinds become a count when there are two or more.
+func changes(ts []TaskResult) string {
+	var out, kinds []string
+	byKind := map[string][]TaskResult{}
+	for _, t := range ts {
+		// A detail about a saved copy tells where the old file of the user is.
+		if t.Kind == "package" || t.Kind == "github-release" || strings.Contains(t.Detail, "saved as") {
+			out = append(out, t.Name+" "+t.Detail)
+			continue
+		}
+		if byKind[t.Kind] == nil {
+			kinds = append(kinds, t.Kind)
+		}
+		byKind[t.Kind] = append(byKind[t.Kind], t)
+	}
+	for _, k := range kinds {
+		if l := byKind[k]; len(l) == 1 {
+			name, _, _ := strings.Cut(l[0].Name, " (bundle ")
+			out = append(out, k+" "+name)
+		} else {
+			out = append(out, count(len(l), k))
+		}
+	}
+	return strings.Join(out, ", ")
+}
+
+func groupName(g string) string { return strings.TrimPrefix(g, "bundle ") }
+
+func count(n int, noun string) string {
+	if n != 1 {
+		noun += "s"
+	}
+	return fmt.Sprintf("%d %s", n, noun)
+}
