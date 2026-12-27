@@ -22,10 +22,19 @@ type secretSource struct {
 	Warnings []string
 }
 
-// loadSecrets reads the secrets from the source of the config: the secrets file, Infisical, a command,
+// loadSecrets reads the secrets, and stops on a secret that FAM could not read back from a machine.
+func loadSecrets(ctx context.Context, sec *pklbase.Secrets, projectBase string, refresh, offline bool) (secretSource, error) {
+	out, err := readSecrets(ctx, sec, projectBase, refresh, offline)
+	if err == nil {
+		err = secrets.CheckSize(out.List)
+	}
+	return out, err
+}
+
+// readSecrets reads the secrets from the source of the config: the secrets file, Infisical, a command,
 // or the environment. offline (fam check) never calls Infisical and never runs the command: it
 // returns infisical.ErrNoCache without a cache, and errCommandOffline for a command.
-func loadSecrets(ctx context.Context, sec *pklbase.Secrets, projectBase string, refresh, offline bool) (secretSource, error) {
+func readSecrets(ctx context.Context, sec *pklbase.Secrets, projectBase string, refresh, offline bool) (secretSource, error) {
 	var out secretSource
 	if sec.Delivery != "copy-file" {
 		return out, fmt.Errorf("secrets delivery %q is not supported. Use \"copy-file\"", sec.Delivery)

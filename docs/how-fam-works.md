@@ -194,7 +194,7 @@ The secrets file on the cockpit has `NAME=value` lines. Empty lines and lines th
 - a file with a mode other than `0600`, or a file inside the project base,
 - a value with a new line or another control character, an open quote, or `\n`.
 
-FAM writes the values as `export NAME='value'` with `'\''` for a single quote. The plan shows the names. The run log, the text output, JSON, and TOON replace each secret value with `[secret]` (see [What FAM hides](#what-fam-hides)). The secrets file goes to the machine through stdin, so it is never in a command line or a log. FAM also hides the old values that it finds in the secrets file of a machine (after a rotation, scripts still load them), and the forms in which a value appears in output: without its outer spaces, and with `'\''` for a single quote.
+FAM writes the values as `export NAME='value'` with `'\''` for a single quote. The plan shows the names. The run log, the text output, JSON, and TOON replace each secret value with `[secret]` (see [What FAM hides](#what-fam-hides)). The secrets file goes to the machine through stdin, so it is never in a command line or a log. A value can have about 1 MiB: FAM stops on a secret whose line in the file of a machine would be longer than that. FAM also hides the old values that it finds in the secrets file of a machine (after a rotation, scripts still load them). When it cannot read that file, it stops on that machine before it runs a script: remove the file and run FAM again. FAM also hides the forms in which a value appears in output: without its outer spaces, and with `'\''` for a single quote.
 
 ### What FAM hides
 

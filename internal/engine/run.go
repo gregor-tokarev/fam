@@ -391,17 +391,25 @@ func runMachine(ctx context.Context, opts Options, mr *machineRun, cockpitFacts 
 	mr.env = &Env{T: t, Facts: f, Machine: m, Project: opts.Project, Secrets: secretList}
 	// Hide the old values of the secrets file on the machine before any script runs.
 	if !oldSecretsKnown {
-		if data, ok, err := t.ReadFile(ctx, mr.env.Home(secretsFile), false); err == nil && ok {
+		data, ok, err := t.ReadFile(ctx, mr.env.Home(secretsFile), false)
+		if err != nil {
+			setError(mr.res, err)
+			return
+		}
+		if ok {
 			oldSecrets = data
 		}
 	}
+	old, oldErr := secrets.Parse(oldSecrets)
 	var oldValues []string
-	if old, err := secrets.Parse(oldSecrets); err == nil {
-		for _, s := range old {
-			oldValues = append(oldValues, s.Value)
-		}
+	for _, s := range old {
+		oldValues = append(oldValues, s.Value)
 	}
 	addSecrets(oldValues, output.Known{Paths: []string{f.Home}, Names: []string{f.User, f.Hostname}})
+	if oldErr != nil {
+		setError(mr.res, fmt.Errorf("FAM cannot read the old secrets in ~/%s on this machine, so it cannot hide them in the output: %w. Remove the file, then run FAM again", secretsFile, oldErr))
+		return
+	}
 
 	// 3. Evaluate Pkl for this machine (or reuse the verified speculative evaluation).
 	var spec *config.Spec

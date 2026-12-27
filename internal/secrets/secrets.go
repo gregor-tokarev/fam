@@ -5,6 +5,7 @@ package secrets
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -76,6 +77,20 @@ func inside(p, base string) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
+// maxLine is the size of the longest line that Parse reads, with its new line.
+const maxLine = 1 << 20
+
+// CheckSize stops on a secret that Render writes as a line that Parse cannot read back. FAM reads
+// the file of a machine again to hide the old values. The quotes of the shell can make a line longer.
+func CheckSize(list []Secret) error {
+	for _, s := range list {
+		if len(renderLine(s)) > maxLine {
+			return fmt.Errorf("the value of the secret %s is too long. FAM writes it as one line with shell quotes, and this line must not be longer than 1 MiB", s.Name)
+		}
+	}
+	return nil
+}
+
 // Parse reads `NAME=value` lines. Empty lines and lines that start with `#` are comments.
 // A value can be in single or double quotes. FAM rejects a value that it cannot write safely,
 // for example a value with a new line.
@@ -85,7 +100,7 @@ func parse(data []byte, readValue func(string) (string, error)) ([]Secret, error
 	var out []Secret
 	seen := map[string]int{}
 	sc := bufio.NewScanner(bytes.NewReader(data))
-	sc.Buffer(make([]byte, 1024*1024), 1024*1024)
+	sc.Buffer(make([]byte, maxLine), maxLine)
 	lineNo := 0
 	for sc.Scan() {
 		lineNo++
@@ -118,7 +133,9 @@ func parse(data []byte, readValue func(string) (string, error)) ([]Secret, error
 		seen[name] = len(out)
 		out = append(out, Secret{Name: name, Value: v})
 	}
-	if err := sc.Err(); err != nil {
+	if err := sc.Err(); errors.Is(err, bufio.ErrTooLong) {
+		return nil, fmt.Errorf("line %d: the line is too long. FAM reads at most 1 MiB for one line, with its new line", lineNo+1)
+	} else if err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -250,9 +267,13 @@ func Render(list []Secret) []byte {
 	var b strings.Builder
 	b.WriteString(Header)
 	for _, s := range list {
-		fmt.Fprintf(&b, "export %s='%s'\n", s.Name, strings.ReplaceAll(s.Value, "'", `'\''`))
+		b.WriteString(renderLine(s))
 	}
 	return []byte(b.String())
+}
+
+func renderLine(s Secret) string {
+	return fmt.Sprintf("export %s='%s'\n", s.Name, strings.ReplaceAll(s.Value, "'", `'\''`))
 }
 
 // Names returns the sorted variable names.
