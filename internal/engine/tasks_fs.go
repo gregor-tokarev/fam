@@ -40,7 +40,9 @@ type FileTask struct {
 	Label string
 	// Secret hides the content from output.
 	Secret bool
-	units  []Unit
+	// CheckParent makes a parent that is not a folder a conflict in the plan.
+	CheckParent bool
+	units       []Unit
 	// wrote is true when the last check that found a difference found another content.
 	wrote bool
 	// wantSHA is the content that a removal with orphan expects.
@@ -93,6 +95,11 @@ func (t *FileTask) Check(ctx context.Context, env *Env) (Check, error) {
 	}
 	switch {
 	case !fi.Exists:
+		if t.CheckParent {
+			if err := env.parentProblem(ctx, p, t.sudo); err != nil {
+				return Check{}, err
+			}
+		}
 		t.wrote = true
 		return Check{
 			Status: Change,

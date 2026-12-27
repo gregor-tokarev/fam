@@ -374,13 +374,13 @@ func environmentSection(env *Env, spec *config.Spec, secretList []secrets.Secret
 	}
 	if spec.Secrets != nil {
 		names := secrets.Names(secretList)
-		sec.Tasks = append(sec.Tasks, &FileTask{base: g, Path: "~/" + secretsFile, Content: secrets.Render(secretList), Mode: 0o600, Secret: true,
+		sec.Tasks = append(sec.Tasks, &FileTask{base: g, Path: "~/" + secretsFile, Content: secrets.Render(secretList), Mode: 0o600, Secret: true, CheckParent: true,
 			Label: fmt.Sprintf("~/%s (%d secrets: %s)", secretsFile, len(names), strings.Join(names, ", "))})
 	} else {
 		sec.Tasks = append(sec.Tasks, &OwnedRemoveTask{base: g, Path: "~/" + secretsFile, Header: secrets.Header, Label: "~/" + secretsFile + " (no secrets in the config)"})
 	}
 	sec.Tasks = append(sec.Tasks,
-		&FileTask{base: g, Path: "~/" + envFile, Content: envScript(spec), Mode: 0o644},
+		&FileTask{base: g, Path: "~/" + envFile, Content: envScript(spec), Mode: 0o644, CheckParent: true},
 		// ~/.bashrc is the first peer: only the start of the file works for it.
 		&BlockTask{base: g, Path: "~/.zshenv", Block: loaderBlock(), Peers: []string{"~/.bashrc"}},
 		&BlockTask{base: g, Path: "~/.bashrc", Block: loaderBlock(), Top: true},

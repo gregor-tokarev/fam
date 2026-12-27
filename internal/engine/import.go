@@ -76,18 +76,18 @@ type ImportManaged struct {
 type importer struct {
 	env *Env
 	out *Import
-	// broken holds the links to missing places that are in the report.
+	// broken holds the parents that are not folders and are in the report.
 	broken map[string]bool
 }
 
-// brokenParent reports whether a folder above rel (relative to the home folder) is a link to a place
-// that does not exist. The report names each link once.
+// brokenParent reports whether something above rel (relative to the home folder) is not a folder, as
+// parentProblem does. The report names it once.
 func (im *importer) brokenParent(rel string) bool {
 	for d := path.Dir(rel); d != "."; d = path.Dir(d) {
-		if _, err := os.Stat(im.env.Home(d)); exists(im.env.Home(d)) && errors.Is(err, os.ErrNotExist) {
+		if fi, err := os.Stat(im.env.Home(d)); exists(im.env.Home(d)) && (err != nil || !fi.IsDir()) {
 			if !im.broken[d] {
 				im.broken[d] = true
-				im.gap("~/"+d, "it is a link to a place that does not exist. Create that place, or remove the link. Fix this before the first apply")
+				im.gap("~/"+d, "it is not a folder and does not lead to one. FAM needs a folder there. Replace or remove it. Fix this before the first apply")
 			}
 			return true
 		}
@@ -389,7 +389,9 @@ func (im *importer) skills(ctx context.Context) {
 	}
 	names := map[string]bool{}
 	for _, dir := range []string{agentsSkills, ".claude/skills"} {
-		im.brokenParent(dir + "/skill")
+		if im.brokenParent(dir + "/skill") {
+			continue
+		}
 		entries, err := os.ReadDir(im.env.Home(dir))
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			im.gap("~/"+dir, "FAM cannot read the folder: %s. Fix this before the first apply", cause(err))
@@ -812,7 +814,9 @@ func (im *importer) effects(ctx context.Context) {
 			im.effect("replaces %s with a link to %s (FAM saves a copy next to it)", t.Path, t.Target)
 		}
 	}
-	if c, err := check(ctx, im.env, &FileTask{Path: "~/" + envFile}); err != nil {
+	if im.brokenParent(envFile) {
+		// The report has it.
+	} else if c, err := check(ctx, im.env, &FileTask{Path: "~/" + envFile}); err != nil {
 		stop("~/"+envFile, err)
 	} else if c.Detail != "create" && !im.famEnv() {
 		im.effect("replaces ~/%s. FAM did not write this file, and it saves no copy", envFile)
@@ -898,7 +902,7 @@ func (im *importer) managed() {
 	m := &im.out.Managed
 	// Read only the first line: the next lines hold the secret values.
 	head, err := readRegular(im.env.Home(secretsFile), int64(len(secrets.Header)))
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err != nil && !errors.Is(err, os.ErrNotExist) && !im.brokenParent(secretsFile) {
 		im.gap("~/"+secretsFile, "FAM cannot read its first line to see who wrote it: %s", cause(err))
 	}
 	m.Secrets = string(head) == secrets.Header
