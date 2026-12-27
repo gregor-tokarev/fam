@@ -41,9 +41,9 @@ func addRunCommands(root *cobra.Command, opts *Options) {
 		}
 		cmd.Flags().BoolVar(&opts.NoProgress, "no-progress", false, "do not show the progress on stderr")
 		cmd.Flags().BoolVar(&opts.RefreshSecrets, "refresh-secrets", false, "read the secrets from Infisical, also when the cache is fresh")
+		cmd.Flags().BoolVar(&opts.Verbose, "verbose", false, "show every task and check, not only the changes and the problems")
 		if mode == engine.ModeApply {
 			cmd.Flags().BoolVar(&opts.Update, "update", false, "run the update command of each package, also when the verify scripts of its bundle pass")
-			cmd.Flags().BoolVar(&opts.Verbose, "verbose", false, "show every task and check, also when nothing changed")
 		}
 		root.AddCommand(cmd)
 	}
@@ -109,8 +109,8 @@ func runMode(cmd *cobra.Command, opts *Options, mode engine.Mode) error {
 		format = output.TOON
 	}
 	out := cmd.OutOrStdout()
-	if mode == engine.ModeApply && format == output.Text && !opts.Verbose {
-		output.WriteApply(out, res, useColor())
+	if format == output.Text && !opts.Verbose {
+		output.WriteShort(out, res, useColor())
 	} else if err := output.Write(out, res, format); err != nil {
 		return err
 	}

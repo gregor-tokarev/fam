@@ -72,7 +72,7 @@ The guide explains project edits, bundle discovery, validation, and when to use 
 
 While the steps run, FAM shows the progress on stderr. On a terminal, each machine has one live line with its step, the number of tasks done, and the current task. The lines go away before FAM writes the result. Without a terminal, FAM writes one line when a step starts and one line for a task that runs for more than 5 seconds. With `--json` or `--toon` and no terminal, FAM writes no progress. `--no-progress` turns the progress off.
 
-The result of `fam apply` shows only what changed, what failed, and what needs attention: one line for each bundle with changes, and the full error of each problem. Machines with the same result share one entry. `fam apply --verbose` shows every task and every check. The run log always has them.
+The result of `fam apply` shows only what changed, what failed, and what needs attention: one line for each bundle with changes, and the full error of each problem. Machines with the same result share one entry. `fam plan` and `fam verify` do the same: a plan shows what will change (`~`) and what FAM will remove (`-`), and a verify shows the checks that failed. The last line counts the rest. `--verbose` shows every task and every check. The run log always has them.
 
 ## The fam package
 

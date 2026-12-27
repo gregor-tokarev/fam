@@ -422,11 +422,36 @@ func runMachine(ctx context.Context, opts Options, mr *machineRun, cockpitFacts 
 }
 
 func taskResult(t Task, st Status, detail string, err error) output.TaskResult {
-	tr := output.TaskResult{Group: t.Group(), Kind: t.Kind(), Name: t.Name(), Status: string(st), Detail: detail}
+	tr := output.TaskResult{Group: t.Group(), Kind: t.Kind(), Name: t.Name(), Status: string(st), Detail: detail, Remove: removes(t)}
 	if err != nil {
 		tr.Error = err.Error()
 	}
 	return tr
+}
+
+// removes is true when the change of a task removes something from the machine.
+func removes(t Task) bool {
+	switch t := t.(type) {
+	case *FileTask:
+		return t.Absent
+	case *SymlinkTask:
+		return t.Absent
+	case *MergeTask:
+		return t.Absent
+	case *ServiceTask:
+		return t.Absent
+	case *LingerTask:
+		return t.Absent
+	case *PackageTask:
+		return t.Absent
+	case *GitHubReleaseTask:
+		return t.Absent
+	case *ScriptTask:
+		return t.Uninstall
+	case *OwnedRemoveTask, *SkillRemoveTask, *SkillPruneTask:
+		return true
+	}
+	return false
 }
 
 // check runs the check of one task and classifies its error.

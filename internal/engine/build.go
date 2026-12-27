@@ -237,6 +237,9 @@ func bundleSection(ctx context.Context, u config.BundleUse, f facts.Facts, stati
 			if err != nil {
 				return sec, err
 			}
+			if s, ok := t.(*ScriptTask); ok {
+				s.Uninstall = true
+			}
 			sec.Tasks = append(sec.Tasks, t)
 		}
 		return sec, nil

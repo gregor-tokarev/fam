@@ -21,7 +21,9 @@ type ScriptTask struct {
 	CheckSh string
 	Creates string
 	ApplySh string
-	units   []Unit
+	// Uninstall marks a script from the uninstall tasks of an absent bundle.
+	Uninstall bool
+	units     []Unit
 }
 
 // Kind implements Task.

@@ -55,6 +55,8 @@ fam migrate   # pin the schema of a new FAM version in a project
 fam update    # update FAM itself
 ```
 
+`fam plan`, `fam apply`, and `fam verify` show only changes and problems. Add `--verbose` to see every task and check.
+
 ## Build from source
 
 Install Go 1.26 or later.
