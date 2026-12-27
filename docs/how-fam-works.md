@@ -115,6 +115,13 @@ One interface (`internal/transport`) with an SSH and a local implementation. Its
 
 SSH uses the system `ssh` with `ControlMaster=auto`, `ControlPersist=120`, `BatchMode=yes`, and `ServerAliveInterval=5` (`ServerAliveCountMax=3`). The control sockets are in `/tmp/fam-<uid>/`, independent of `TMPDIR`. FAM requires a directory owned by the current user, with mode `0700`, and rejects symlinks. `--ssh-config <file>` (or `FAM_SSH_CONFIG`) gives a config file to `ssh -F`. Without it, `ssh` reads `~/.ssh/config`.
 
+FAM waits 5 seconds for a machine that does not answer, then reports a connection error for it. The other machines continue. For a machine that is slow to connect (a VPN that wakes up, a far region), set `ConnectTimeout` in the SSH configuration. FAM then uses that value:
+
+```
+Host far-worker.example
+  ConnectTimeout 30
+```
+
 `sudo`:
 
 - On workers, FAM runs `sudo -n`. The SSH user needs passwordless sudo for tasks with `sudo = true`.

@@ -28,9 +28,8 @@ type SSH struct {
 	// Target is `user@address` or `address`.
 	Target string
 	// ConfigFile is given to `ssh -F` when it is not empty.
-	ConfigFile     string
-	ConnectTimeout time.Duration
-	Observer       Observer
+	ConfigFile string
+	Observer   Observer
 	// Pool optionally delegates persistent wire + ControlMaster reuse to the local daemon.
 	Pool SessionPool
 	files
@@ -571,24 +570,33 @@ func attachArgs(sock string, sendEnv, setEnv []string) []string {
 	return args
 }
 
-func (s *SSH) masterArgsWithSock(sock string) []string {
+// defaultConnectTimeout is the wait in seconds for a machine that does not answer.
+const defaultConnectTimeout = 5
+
+// configSetsConnectTimeout reports whether the SSH configuration has a ConnectTimeout for the
+// target. An option on the ssh command line would override it.
+func (s *SSH) configSetsConnectTimeout(ctx context.Context) bool {
+	out, _, _ := sshG(ctx, s.Target, s.ConfigFile, nil, "")
+	_, v, found := strings.Cut("\n"+out, "\nconnecttimeout ")
+	return found && !strings.HasPrefix(v, "none")
+}
+
+func (s *SSH) masterArgsWithSock(ctx context.Context, sock string) []string {
 	var args []string
 	if s.ConfigFile != "" {
 		args = append(args, "-F", s.ConfigFile)
-	}
-	timeout := 20
-	if s.ConnectTimeout > 0 {
-		timeout = int(s.ConnectTimeout.Seconds())
 	}
 	args = append(args,
 		"-o", "ControlMaster=auto",
 		"-o", "ControlPath="+sock,
 		"-o", "ControlPersist=120",
 		"-o", "BatchMode=yes",
-		"-o", fmt.Sprintf("ConnectTimeout=%d", timeout),
 		"-o", "ServerAliveInterval=5",
 		"-o", "ServerAliveCountMax=3",
 	)
+	if !s.configSetsConnectTimeout(ctx) {
+		args = append(args, "-o", fmt.Sprintf("ConnectTimeout=%d", defaultConnectTimeout))
+	}
 	return args
 }
 
@@ -638,7 +646,7 @@ func (s *SSH) commandArgs(ctx context.Context) (args []string, target string, cr
 	}
 	sock = s.controlSock
 	s.wireMu.Unlock()
-	return s.masterArgsWithSock(sock), s.Target, true, nil
+	return s.masterArgsWithSock(ctx, sock), s.Target, true, nil
 }
 
 func (s *SSH) getWire() WireConn {

@@ -156,8 +156,7 @@ func doctorCmd(o *Options) *cobra.Command {
 						return
 					}
 					t := transport.NewSSH(m.Name, m.Target(), o.SSHConfig, nil)
-					t.ConnectTimeout = 5 * time.Second
-					r, err := t.Run(cmd.Context(), transport.Cmd{Script: "true", Timeout: 10 * time.Second, Label: "doctor SSH"})
+					r, err := t.Run(cmd.Context(), transport.Cmd{Script: "true", Timeout: 60 * time.Second, Label: "doctor SSH"})
 					if err != nil || r.Code != 0 {
 						entry.Status = "fail"
 						entry.Detail = "SSH connection failed"
