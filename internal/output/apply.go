@@ -56,7 +56,17 @@ func WriteApply(w io.Writer, r *Run, color bool) {
 	}
 	if n := len(r.Machines); n > 0 {
 		c := r.Summary
-		parts := []string{count(n, "machine"), fmt.Sprintf("%d changed", c.Changed), fmt.Sprintf("%d unchanged", c.Unchanged)}
+		bad := 0
+		for _, m := range r.Machines {
+			if m.Status != "ok" && m.Status != "changed" {
+				bad++
+			}
+		}
+		parts := []string{count(n, "machine")}
+		if bad > 0 {
+			parts = append(parts, p.paint(red, fmt.Sprintf("%d with problems", bad)))
+		}
+		parts = append(parts, fmt.Sprintf("%d changed", c.Changed), fmt.Sprintf("%d unchanged", c.Unchanged))
 		parts = append(parts, problems(c)...)
 		parts = append(parts, count(c.VerifyOK, "check")+" passed", r.Duration)
 		fmt.Fprintln(w, strings.Join(parts, " · "))
@@ -72,7 +82,8 @@ func (p painter) headline(m *MachineResult) (mark, result string) {
 	if m.Counts.Changed > 0 {
 		parts = append(parts, fmt.Sprintf("%d changed", m.Counts.Changed))
 	}
-	parts = append(parts, problems(m.Counts)...)
+	bad := problems(m.Counts)
+	parts = append(parts, bad...)
 	switch m.Status {
 	case "ok", "changed":
 		if m.Counts.Changed == 0 {
@@ -82,8 +93,8 @@ func (p painter) headline(m *MachineResult) (mark, result string) {
 	case "conflict":
 		return p.paint(yellow, "!"), strings.Join(parts, ", ")
 	}
-	if len(parts) == 0 {
-		parts = []string{m.ErrorKind + " error"}
+	if len(bad) == 0 {
+		parts = append(parts, m.ErrorKind+" error")
 	}
 	return p.paint(red, "✗"), strings.Join(parts, ", ")
 }
@@ -112,8 +123,10 @@ func (p painter) machine(m *MachineResult) string {
 	var b strings.Builder
 	line := func(color, mark, s string) { fmt.Fprintf(&b, "    %s %s\n", p.paint(color, mark), s) }
 	text := func(s string) {
-		for _, l := range strings.Split(strings.TrimRight(s, "\n"), "\n") {
-			fmt.Fprintf(&b, "        %s\n", l)
+		for _, l := range strings.Split(s, "\n") {
+			if strings.TrimSpace(l) != "" {
+				fmt.Fprintf(&b, "        %s\n", l)
+			}
 		}
 	}
 	for _, s := range m.Warnings {
@@ -168,14 +181,13 @@ func (p painter) machine(m *MachineResult) string {
 		switch v.Status {
 		case "failed":
 			line(red, "✗", fmt.Sprintf("%s: check %q: exit code %d (%s, %s)", groupName(v.Bundle), v.Name, v.Code, v.Event, v.Shell))
-			if v.Output != "" {
-				text(v.Output)
-			}
+			text(v.Output)
 		case "skipped":
 			line(dim, "-", fmt.Sprintf("%s: check %q: %s", groupName(v.Bundle), v.Name, v.Output))
 		}
 	}
-	if m.Error != "" {
+	// The lines above already show each failed check.
+	if m.Error != "" && m.ErrorKind != "verify" {
 		line(red, "✗", strings.ReplaceAll(m.Error, "\n", "\n      "))
 	}
 	return b.String()

@@ -72,6 +72,8 @@ The guide explains project edits, bundle discovery, validation, and when to use 
 
 While the steps run, FAM shows the progress on stderr. On a terminal, each machine has one live line with its step, the number of tasks done, and the current task. The lines go away before FAM writes the result. Without a terminal, FAM writes one line when a step starts and one line for a task that runs for more than 5 seconds. With `--json` or `--toon` and no terminal, FAM writes no progress. `--no-progress` turns the progress off.
 
+The result of `fam apply` shows only what changed, what failed, and what needs attention: one line for each bundle with changes, and the full error of each problem. Machines with the same result share one entry. `fam apply --verbose` shows every task and every check. The run log always has them.
+
 ## The fam package
 
 The schema (`Config.pkl`, `Bundle.pkl`, `tasks.pkl`, …) and the standard bundles (`std.pkl`) are the Pkl package `fam`. A project declares it in `PklProject`, as a Go project declares its modules in `go.mod`, and imports it with `@fam/`:
@@ -296,9 +298,9 @@ Cargo uses `--root ~/.local`. Go uses `GOBIN=~/.local/bin`. Vite+ uses `--force`
 
 A package with an `update` command (or a `package` of a manager with an update) can update on each apply. An update can take minutes, for example a Cargo package that builds from source. So before the apply loop, `fam apply` runs the `fresh_shell` verify scripts of each bundle and agent with such a package, in both shells, at the same time. When a package of the bundle or agent is not installed, the interactive shell starts only after the first shell passes: the script usually fails there, and an interactive shell can search slowly for a missing program. When all checks are satisfied, FAM runs all verify scripts here, and uses the results in step 7 when nothing changes:
 
-- All scripts pass: the tools work, and FAM skips the updates of the bundle. The result shows `verify passed, update skipped`.
+- All scripts pass: the tools work, and FAM skips the updates of the bundle. `fam apply --verbose` shows `verify passed, update skipped`.
 - A script fails: the updates of the bundle run, as before.
-- The bundle has no verify script: FAM skips its updates. The result shows `update skipped (no verify script; --update runs it)`.
+- The bundle has no verify script: FAM skips its updates. `fam apply --verbose` shows `update skipped (no verify script; --update runs it)`.
 
 The other tasks of the bundle do not change: a task with a difference applies, and a missing package installs. After a change, FAM runs all verify scripts again (step 7). `fam apply --update` runs the update of each package, without the verify scripts before the loop.
 

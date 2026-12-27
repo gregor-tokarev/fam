@@ -110,14 +110,7 @@ func runMode(cmd *cobra.Command, opts *Options, mode engine.Mode) error {
 	}
 	out := cmd.OutOrStdout()
 	if mode == engine.ModeApply && format == output.Text && !opts.Verbose {
-		switch os.Getenv("FAM_LAYOUT") {
-		case "B":
-			output.WriteApplyList(out, res, useColor())
-		case "C":
-			output.WriteApplyTable(out, res, useColor())
-		default:
-			output.WriteApply(out, res, useColor())
-		}
+		output.WriteApply(out, res, useColor())
 	} else if err := output.Write(out, res, format); err != nil {
 		return err
 	}
