@@ -97,7 +97,7 @@ func ScanMachine(ctx context.Context, std func(context.Context, facts.Facts) ([]
 	t.SetOS(f.OS)
 	t.Shell = f.Shell
 	im := &importer{
-		env: &Env{T: t, Facts: f, Machine: config.Machine{Name: name, Cockpit: true}},
+		env: &Env{T: t, Facts: f, Machine: config.Machine{Name: name, Cockpit: true}, withoutFAM: true},
 		out: &Import{Machine: name, Facts: f},
 	}
 	if err := im.agents(ctx); err != nil {
@@ -122,9 +122,19 @@ func ScanMachine(ctx context.Context, std func(context.Context, facts.Facts) ([]
 // problem returns why a task does not accept the machine as it is, or "".
 func (im *importer) problem(ctx context.Context, t Task) string {
 	if _, err := check(ctx, im.env, t); err != nil {
-		return firstLine(err.Error())
+		return reason(err)
 	}
 	return ""
+}
+
+// reason is the text of a check error for the report. The output of a command can hold secrets, so
+// it is not part of the reason.
+func reason(err error) string {
+	var ee *ExitError
+	if errors.As(err, &ee) {
+		return fmt.Sprintf("%s failed with exit code %d", ee.Label, ee.Code)
+	}
+	return firstLine(err.Error())
 }
 
 func (im *importer) agents(ctx context.Context) error {
@@ -142,7 +152,7 @@ func (im *importer) agents(ctx context.Context) error {
 		// The first task is the CLI. The others are the links to the instructions and the skills.
 		c, err := check(ctx, im.env, sec.Tasks[0])
 		if err != nil {
-			return err
+			return errors.New(reason(err))
 		}
 		if c.Status != Satisfied {
 			continue
@@ -277,8 +287,12 @@ func (im *importer) bundle(ctx context.Context, u config.BundleUse, call string)
 				return nil, fmt.Sprintf("the tool is on this machine, but its skill %s is not. Add the bundle to install the skill", st.skillName()), nil
 			}
 		}
-		if why := im.problem(ctx, t); why != "" {
-			return nil, "the tool is on this machine, but its skill is different: " + why, nil
+		c, err := check(ctx, im.env, t)
+		if err != nil {
+			return nil, "the tool is on this machine, but its skill does not match: " + reason(err), nil
+		}
+		if _, ok := t.(*SkillTask); ok && c.Status != Satisfied && c.Detail != takeOver {
+			return nil, "the tool is on this machine, but its skill " + t.(*SkillTask).skillName() + " has other content", nil
 		}
 	}
 	return b, "", nil
@@ -313,7 +327,7 @@ func (im *importer) unsatisfied(ctx context.Context, ts []Task, files map[string
 		}
 		c, err := check(ctx, im.env, t)
 		if err != nil {
-			return firstLine(err.Error())
+			return reason(err)
 		}
 		if c.Status != Satisfied {
 			if _, ok := t.(*PackageTask); ok {
@@ -387,6 +401,26 @@ var secretFile = regexp.MustCompile(`(?i)^(\.env(\..+)?|\.netrc|\.npmrc|\.pypirc
 // secretValue matches the common forms of tokens and private keys.
 var secretValue = regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|glpat-[A-Za-z0-9_-]{20,}|xox[abeprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|npm_[A-Za-z0-9]{36})`)
 
+// secretText matches a value behind a secret name, a password in a URL, and an authorization header.
+var secretText = regexp.MustCompile(`(?i)(?:(?:token|secret|passw(?:or)?d|api_?key|access_?key|private_?key|credentials?)["']?[ \t]*[:=][ \t]*["']?|\b(?:bearer|basic)[ \t]+)([A-Za-z0-9+/_.~=-]{8,})|[a-z][a-z0-9+.-]*://[^\s/:@]*:([^\s/@]+)@`)
+
+// placeholder matches the example values of documentation.
+var placeholder = regexp.MustCompile(`(?i)^(\$.*|<.*|\{.*|x+|\*+|\.+|pass(word)?|secret|token|.*(your|example|placeholder|changeme).*)$`)
+
+// hasSecret reports whether a text looks like it holds a secret. It is strict: a false alarm leaves
+// a file out of the project, and the report names it.
+func hasSecret(data []byte) bool {
+	if secretValue.Match(data) {
+		return true
+	}
+	for _, m := range secretText.FindAllSubmatch(data, -1) {
+		if v := bytes.Join(m[1:], nil); !placeholder.Match(v) && (len(m[2]) > 0 || bytes.ContainsAny(v, "0123456789")) {
+			return true
+		}
+	}
+	return false
+}
+
 // importSkill reads a skill folder, or returns why FAM does not copy it into a project.
 func importSkill(name, dir string) (*SkillSource, string) {
 	if !skillName.MatchString(name) {
@@ -396,6 +430,9 @@ func importSkill(name, dir string) (*SkillSource, string) {
 		return nil, err.Error()
 	} else if fi.Mode()&os.ModeSymlink != 0 {
 		return nil, dir + " is a link to a folder in another place. FAM needs a real folder"
+	}
+	if exists(dir + "/" + managedMarker) {
+		return nil, dir + " has the marker of FAM, but FAM keeps its skills in ~/.agents/skills"
 	}
 	if !exists(dir + "/SKILL.md") {
 		return nil, dir + " has no SKILL.md"
@@ -435,7 +472,7 @@ func importSkill(name, dir string) (*SkillSource, string) {
 		return nil, err.Error()
 	}
 	for _, f := range src.files {
-		if secretValue.Match(f.data) {
+		if hasSecret(f.data) {
 			return nil, f.rel + " contains text that looks like a secret"
 		}
 	}
@@ -475,7 +512,7 @@ func (im *importer) instructions(ctx context.Context) error {
 			im.out.Managed.Found = true
 			data = body
 		}
-		if secretValue.Match(data) {
+		if hasSecret(data) {
 			im.gap(p, "it contains text that looks like a secret. Apply replaces this file (FAM saves a copy)")
 			return "", nil
 		}
@@ -494,6 +531,10 @@ func (im *importer) instructions(ctx context.Context) error {
 		seen := map[string]bool{}
 		for _, p := range paths {
 			real, err := filepath.EvalSymlinks(im.env.Path(p))
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				im.gap(p, "FAM cannot read it: %v", err)
+				continue
+			}
 			if err != nil || seen[real] {
 				continue // missing, or a link to a file that FAM already read
 			}

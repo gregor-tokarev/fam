@@ -32,6 +32,8 @@ type Env struct {
 	// aptUpdated records whether `apt-get update` already succeeded in the current apply run
 	// without an intervening non-package mutation.
 	aptUpdated bool
+	// withoutFAM keeps scripts from loading the FAM environment and its secrets (fam import).
+	withoutFAM bool
 }
 
 // markChanging tells the transport that FAM is about to change the machine.
@@ -86,12 +88,16 @@ func (e *Env) Home(rel string) string { return path.Join(e.Facts.Home, rel) }
 // and the user programs in ~/.local/bin.
 func (e *Env) prelude() string {
 	home := transport.Quote(e.Facts.Home)
+	load := fmt.Sprintf(`[ -r "$HOME_FAM/%[1]s" ] && . "$HOME_FAM/%[1]s"`, envFile)
+	if e.withoutFAM {
+		load = ""
+	}
 	return fmt.Sprintf(`HOME_FAM=%[1]s
-[ -r "$HOME_FAM/%[2]s" ] && . "$HOME_FAM/%[2]s"
+%[2]s
 case ":$PATH:" in *":$HOME_FAM/.local/bin:"*) ;; *) PATH="$HOME_FAM/.local/bin:$PATH" ;; esac
 export PATH
 unset HOME_FAM
-`, home, envFile)
+`, home, load)
 }
 
 func (e *Env) userScriptFull(script string) string {
