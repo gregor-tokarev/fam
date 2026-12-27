@@ -57,6 +57,8 @@ type Options struct {
 	// Update runs the update command of each package. Without it, apply skips the updates of a
 	// bundle or agent whose verify scripts pass before the apply loop.
 	Update bool
+	// Diff makes a plan compare the content of files. Only the text output shows it.
+	Diff bool
 }
 
 // machineRun holds the state of one machine during a run.
@@ -157,6 +159,7 @@ func Run(ctx context.Context, opts Options) *output.Run {
 		secretMu.Lock()
 		defer secretMu.Unlock()
 		output.Redact(res, redactor)
+		output.RedactDiffs(res, hidden, redactor)
 		if opts.Mode == ModeVerify {
 			return
 		}
@@ -346,7 +349,7 @@ func runMachine(ctx context.Context, opts Options, mr *machineRun, cockpitFacts 
 		cf, hasCF := facts.LoadCache(m.Target(), opts.SSHConfig, m.Name, m.Cockpit, m.Tags)
 		if hasCF && (opts.Mode == ModePlan || opts.Mode == ModeApply) {
 			if sp, serr := evalSpec(cf.Facts.Properties()); serr == nil {
-				se := &Env{T: t, Facts: cf.Facts, Machine: m, Project: opts.Project, Secrets: secretList}
+				se := &Env{T: t, Facts: cf.Facts, Machine: m, Project: opts.Project, Secrets: secretList, Diff: opts.Diff}
 				if ss, sv, berr := buildSections(ctx, se, sp, false); berr == nil {
 					specSpec, specEnv, specSects, specVerify = sp, se, ss, sv
 					expectedSHA = cf.RawSHA256
@@ -389,7 +392,7 @@ func runMachine(ctx context.Context, opts Options, mr *machineRun, cockpitFacts 
 		l.Shell = f.Shell
 	}
 	mr.res.Facts = &f
-	mr.env = &Env{T: t, Facts: f, Machine: m, Project: opts.Project, Secrets: secretList}
+	mr.env = &Env{T: t, Facts: f, Machine: m, Project: opts.Project, Secrets: secretList, Diff: opts.Diff}
 	// Hide the old values of the secrets file on the machine before any script runs.
 	if !oldSecretsKnown {
 		data, ok, err := t.ReadFile(ctx, mr.env.Home(secretsFile), false)
@@ -702,7 +705,9 @@ func planMachine(ctx context.Context, mr *machineRun) {
 				setError(r, connErr)
 				return
 			}
-			r.Tasks = append(r.Tasks, taskResult(t, res.c.Status, res.c.Detail, res.err))
+			tr := taskResult(t, res.c.Status, res.c.Detail, res.err)
+			tr.Diff = res.c.Diff
+			r.Tasks = append(r.Tasks, tr)
 			r.Counts.Add(string(res.c.Status))
 			if transport.IsConnError(res.err) {
 				setError(r, res.err)

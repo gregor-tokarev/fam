@@ -40,6 +40,7 @@ import tarfile
 import tempfile
 import threading
 import time
+import zlib
 
 FACTS_RAW = os.environ.pop("FAM_FACTS_RAW", "")
 FACTS_SHA = hashlib.sha256(FACTS_RAW.rstrip("\r\n").encode("utf-8")).hexdigest() if FACTS_RAW else ""
@@ -261,8 +262,8 @@ def cancel_all():
 
 # Single-source helpers shared by both in-process calls and `sudo -n python3 -B -c` subprocesses.
 STAT_HELPER_SRC = """
-import hashlib, json, os, stat, sys
-def stat_one(p):
+import base64, hashlib, json, os, stat, sys
+def stat_one(p, want="", limit=0):
     try:
         st = os.lstat(p)
     except (FileNotFoundError, NotADirectoryError):
@@ -280,13 +281,23 @@ def stat_one(p):
     if stat.S_ISREG(m):
         try:
             h = hashlib.sha256()
+            size, data = 0, []
             with open(p, "rb") as f:
                 while True:
                     b = f.read(65536)
                     if not b:
                         break
                     h.update(b)
-            return {"exists": True, "type": "file", "mode": stat.S_IMODE(m), "sha256": h.hexdigest()}
+                    size += len(b)
+                    if want and size <= limit:
+                        data.append(b)
+            res = {"exists": True, "type": "file", "mode": stat.S_IMODE(m), "sha256": h.hexdigest()}
+            if want and want != h.hexdigest():
+                res["size"] = size
+                if size <= limit:
+                    res["data_b64"] = base64.b64encode(b"".join(data)).decode("ascii")
+                    res["content"] = True
+            return res
         except OSError as e:
             return {"err": f"stat {p}: {e}"}
     return {"exists": True, "type": "other"}
@@ -392,7 +403,7 @@ exec(READ_HELPER_SRC, _NS)
 stat_one = _NS["stat_one"]
 read_one = _NS["read_one"]
 
-SUDO_STAT_CLI = STAT_HELPER_SRC + "\nprint(json.dumps(stat_one(sys.argv[1])))\n"
+SUDO_STAT_CLI = STAT_HELPER_SRC + "\nprint(json.dumps(stat_one(sys.argv[1], sys.argv[2], int(sys.argv[3]))))\n"
 SUDO_READ_CLI = READ_HELPER_SRC + "\nprint(json.dumps(read_one(sys.argv[1])))\n"
 
 
@@ -667,10 +678,11 @@ def env_stale():
 
 def do_stat(req, rid=None, cancel_evt=None):
     p = req["path"]
+    want, limit = req.get("want", ""), req.get("limit", 0)
     if req.get("sudo"):
         with EXEC_SEM:
             code, out, err, dur_ms, timed_out = run_subproc(
-                ["sudo", "-n", sys.executable, "-B", "-c", SUDO_STAT_CLI, p],
+                ["sudo", "-n", sys.executable, "-B", "-c", SUDO_STAT_CLI, p, want, str(limit)],
                 timeout_ms=60000,
                 rid=rid,
                 cancel_evt=cancel_evt,
@@ -683,7 +695,7 @@ def do_stat(req, rid=None, cancel_evt=None):
         res["duration_ms"] = dur_ms
         return res
     t0 = time.monotonic()
-    res = stat_one(p)
+    res = stat_one(p, want, limit)
     res["duration_ms"] = int((time.monotonic() - t0) * 1000)
     return res
 
@@ -1455,7 +1467,7 @@ sys.stdout.write("FAM-WIRE-PY3 login\n" if LOGIN_ENV is not None else "FAM-WIRE-
 sys.stdout.flush()
 if SPEC_B64:
     try:
-        _spec_req = json.loads(base64.b64decode(SPEC_B64).decode("utf-8"))
+        _spec_req = json.loads(zlib.decompress(base64.b64decode(SPEC_B64)).decode("utf-8"))
         _spec_ev = threading.Event()
         with ACTIVE_LOCK:
             CANCEL_EVTS[_spec_req.get("id")] = _spec_ev

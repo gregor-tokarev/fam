@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/gregor-tokarev/fam/internal/output"
 	"github.com/gregor-tokarev/fam/internal/transport"
 )
 
@@ -86,12 +87,26 @@ func needGUISession(ctx context.Context, env *Env, t *ServiceTask) error {
 
 type serviceState struct {
 	fileExists, fileSame, enabled, active bool
+	diff                                  *output.Diff
 }
 
 func (t *ServiceTask) state(ctx context.Context, env *Env) (serviceState, error) {
 	var st serviceState
 	p := env.unitPathCached(t)
-	fi, err := env.T.Stat(ctx, p, t.sudo)
+	var fi transport.FileInfo
+	var err error
+	switch {
+	case t.Content == nil:
+		fi, err = env.T.Stat(ctx, p, t.sudo)
+	case t.Absent:
+		if fi, err = env.stat(ctx, p, t.sudo, removed); fi.Type == "file" {
+			st.diff = env.statDiff(p, fi, nil)
+		}
+	default:
+		if fi, err = env.stat(ctx, p, t.sudo, sha([]byte(*t.Content))); fi.SHA256 != sha([]byte(*t.Content)) {
+			st.diff = env.statDiff(p, fi, []byte(*t.Content))
+		}
+	}
 	if err != nil {
 		return st, err
 	}
@@ -183,7 +198,7 @@ func (t *ServiceTask) Check(ctx context.Context, env *Env) (Check, error) {
 	if len(diffs) == 0 {
 		return Check{Status: Satisfied}, nil
 	}
-	return Check{Status: Change, Detail: strings.Join(diffs, ", ")}, nil
+	return Check{Status: Change, Detail: strings.Join(diffs, ", "), Diff: st.diff}, nil
 }
 
 // Apply implements Task.

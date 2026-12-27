@@ -421,7 +421,7 @@ func (s *SSH) bootstrapCold(ctx context.Context, factsScript, secretsRelPath, ex
 	var specSent bool
 	if expectedFactsSHA != "" && len(reqs) > 0 {
 		if b, jerr := json.Marshal(WireReq{ID: coldSpecReqID, Op: "spec_batch", SecretsRel: secretsRelPath, FactsSHA: expectedFactsSHA, Reqs: reqs}); jerr == nil {
-			enc := base64.StdEncoding.EncodeToString(b)
+			enc := packB64(string(b))
 			if len(enc) <= 64*1024 {
 				specB64 = enc
 				specSent = true

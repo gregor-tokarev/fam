@@ -18,8 +18,8 @@ var symbols = map[string]string{
 	"passed":    "ok",
 }
 
-// WriteText writes the result for a person.
-func WriteText(w io.Writer, r *Run) {
+// WriteText writes the result for a person. Only the diffs have colors.
+func WriteText(w io.Writer, r *Run, color bool) {
 	for _, m := range r.Machines {
 		target := m.Transport
 		if m.Target != "" {
@@ -48,6 +48,11 @@ func WriteText(w io.Writer, r *Run) {
 				line += ": " + t.Detail
 			}
 			fmt.Fprintln(w, line)
+			if t.Diff != nil {
+				var b strings.Builder
+				painter(color).diff(&b, t.Diff, "         ", true)
+				io.WriteString(w, b.String())
+			}
 			if t.Error != "" {
 				for _, l := range strings.Split(t.Error, "\n") {
 					fmt.Fprintf(w, "         %s\n", l)

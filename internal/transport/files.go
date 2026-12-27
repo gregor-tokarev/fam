@@ -1,6 +1,7 @@
 package transport
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -19,7 +20,14 @@ type FileInfo struct {
 	SHA256 string
 	// Target is the target of a symbolic link.
 	Target string
+	// Size and Data are the content of a regular file. Only StatContent sets them, and only for a
+	// file with another digest than it wants. Data stays nil when Size is more than MaxContent.
+	Size int64
+	Data []byte
 }
+
+// MaxContent is the size of the largest file that StatContent reads.
+const MaxContent = 256 * 1024
 
 // files implements the file operations with shell commands, so SSH and local behave the same.
 type files struct {
@@ -173,11 +181,28 @@ mv -f -- "$t" "$p"`, q, m, Quote(stage))
 
 // Stat returns information about path. It does not follow a symbolic link.
 func (f *files) Stat(ctx context.Context, path string, sudo bool) (FileInfo, error) {
+	return f.stat(ctx, path, sudo, "")
+}
+
+// StatContent is Stat, and in the same command it reads a regular file whose digest is not want.
+func (f *files) StatContent(ctx context.Context, path string, sudo bool, want string) (FileInfo, error) {
+	return f.stat(ctx, path, sudo, want)
+}
+
+func (f *files) stat(ctx context.Context, path string, sudo bool, want string) (FileInfo, error) {
 	q := Quote(path)
+	content := ""
+	if want != "" {
+		content = fmt.Sprintf(`
+  if [ "${h%%%% *}" != %[1]s ]; then
+    s=$(($(wc -c < "$p"))) || exit 5; echo "size=$s"
+    if [ "$s" -le %[2]d ]; then echo content=; exec cat -- "$p"; fi
+  fi`, Quote(want), MaxContent)
+	}
 	script := fmt.Sprintf(`p=%[1]s
 if [ -L "$p" ]; then echo type=link; printf 'target=%%s\n' "$(readlink -- "$p")"
 elif [ -d "$p" ]; then echo type=dir; m=$(%[2]s) || exit 5; echo "mode=$m"
-elif [ -f "$p" ]; then echo type=file; m=$(%[2]s) || exit 5; echo "mode=$m"; h=$(%[3]s < "$p") || exit 5; echo "sha256=${h%%%% *}"
+elif [ -f "$p" ]; then echo type=file; m=$(%[2]s) || exit 5; echo "mode=$m"; h=$(%[3]s < "$p") || exit 5; echo "sha256=${h%%%% *}"%[4]s
 elif [ -e "$p" ]; then echo type=other
 else
   # A path that does not exist, or a path that FAM cannot see: a folder on the way is not searchable.
@@ -185,8 +210,8 @@ else
   while [ ! -e "$d" ] && [ "$d" != / ]; do d=$(dirname -- "$d"); done
   if [ -d "$d" ] && [ ! -x "$d" ]; then echo "cannot look into $d: permission denied" >&2; exit 5; fi
   echo type=none
-fi`, q, f.modeCmd(`"$p"`), f.SHA256Cmd())
-	r, err := f.run(ctx, Cmd{Script: script, Sudo: sudo, Label: "stat " + path})
+fi`, q, f.modeCmd(`"$p"`), f.SHA256Cmd(), content)
+	r, err := f.run(ctx, Cmd{Script: script, Sudo: sudo, Label: "stat " + path, Secret: want != ""})
 	if err != nil {
 		return FileInfo{}, err
 	}
@@ -194,7 +219,15 @@ fi`, q, f.modeCmd(`"$p"`), f.SHA256Cmd())
 		return FileInfo{}, fmt.Errorf("stat %s: exit code %d: %s", path, r.Code, r.Err())
 	}
 	var fi FileInfo
-	for _, line := range strings.Split(string(r.Stdout), "\n") {
+	head := r.Stdout
+	if want != "" && bytes.HasPrefix(head, []byte("type=file\n")) {
+		var data []byte
+		var ok bool
+		if head, data, ok = bytes.Cut(head, []byte("\ncontent=\n")); ok {
+			fi.Data = append([]byte{}, data...)
+		}
+	}
+	for _, line := range strings.Split(string(head), "\n") {
 		k, v, ok := strings.Cut(line, "=")
 		if !ok {
 			continue
@@ -206,6 +239,8 @@ fi`, q, f.modeCmd(`"$p"`), f.SHA256Cmd())
 			fi.Target = v
 		case "sha256":
 			fi.SHA256 = v
+		case "size":
+			fi.Size, _ = strconv.ParseInt(v, 10, 64)
 		case "mode":
 			n, err := strconv.ParseUint(strings.TrimSpace(v), 8, 32)
 			if err == nil {

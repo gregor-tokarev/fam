@@ -74,6 +74,33 @@ While the steps run, FAM shows the progress on stderr. On a terminal, each machi
 
 The result of `fam apply` shows only what changed, what failed, and what needs attention: one line for each bundle with changes, and the full error of each problem. Machines with the same result share one entry. `fam plan` and `fam verify` do the same: a plan shows what will change (`~`) and what FAM will remove (`-`), and a verify shows the checks that failed. The last line counts the rest. `--verbose` shows every task and every check. The run log always has them.
 
+`fam plan` also shows what each file loses (`-`) and gains (`+`), compared with the file on the machine now:
+
+| Task | What the plan shows |
+|---|---|
+| `File`, `~/.config/fam/env.sh`, instruction files, unit files of a `Service` | The changed lines, with three unchanged lines around them. A new or removed file shows all its lines. |
+| The loader blocks in shell startup files | Only the lines of the block. The rest of such a file is yours, and can hold secrets that FAM does not know. |
+| `Merge` | The keys that change, with the old and the new value. When the merge removes comments, the line of the task says so; the diff does not show them. |
+| `~/.config/fam/secrets.env` | Only names: added (`+`), removed (`-`), or with a new value (`~`). |
+
+The plan shows at most 20 lines for each file and 200 characters for each line, and says when it cuts lines. `fam plan --verbose` shows all. For a binary file, or a `File`, instruction, or unit file of more than 256 KiB, the plan shows only the sizes. After a cut, the plan gives the number of removed and added lines. When two versions have more than 2000 different lines, FAM stops comparing line by line and says so.
+
+FAM hides the values of the secrets in the config and in the secrets file of the machine. In a diff, it hides a value in these forms:
+
+- as it is, also in double quotes of a shell,
+- as a JSON or TOML string, with or without the `\u0026` form of `&`, `<`, and `>`,
+- each form in this list also in single quotes of a shell (`'\''` for `'`, up to three layers), because `env.sh` can hold JSON,
+- for a value of 6 bytes or more, also:
+  - JSON with `\uXXXX` for characters that are not ASCII, and with `\/` for `/`,
+  - XML with `&amp;` and `&lt;`, with or without `&gt;`, and with `&quot;`, `&#34;`, `&apos;`, or `&#39;` for quotes,
+  - a systemd unit, with `%%` for `%` and `$$` for `$`,
+  - URL encoding, whichever characters the program escapes: each byte of the value can be as it is or `%hh` in upper or lower case, and a space can be `+`,
+  - base64, alone or in a longer text such as `user:value` (then one character at each end can stay).
+
+A diff shows a value in every other spelling. For example: `\u0065` for the letter `e`, hex, a hash, a compressed value, or two forms together (other than the single quotes above). As in a task detail, a value that is only a part of the home directory or of the project base stays readable there, for example the user name in `/home/me/app` (see [What FAM hides](#what-fam-hides)). FAM also cannot know a secret that is in neither place, and the value of a secret that is blank stays readable.
+
+The content comes back in the same command as the check, also with `sudo`, so the diff needs no more round trips. `fam apply` shows no diff, and `--json` and `--toon` do not read the content.
+
 ## The fam package
 
 The schema (`Config.pkl`, `Bundle.pkl`, `tasks.pkl`, …) and the standard bundles (`std.pkl`) are the Pkl package `fam`. A project declares it in `PklProject`, as a Go project declares its modules in `go.mod`, and imports it with `@fam/`:
@@ -205,12 +232,13 @@ A secret can have the same value as normal text, for example the user name. What
 |---|---|
 | Script output, errors, and the commands, output, and errors in the run log | FAM hides every match, also inside a path. |
 | Task details, verify names, and the labels in the progress and the run log (each can hold a line of a script or its output) | FAM hides every match, except a part of the home directory or of the project base. |
+| The lines of a diff in `fam plan` | As task details, and also in other forms, for example JSON or base64. |
 | Task names and units | As task details. The user, hostname, address, and name of a machine also stay readable. |
 | The path of the run log, the project path, the facts, machine names, SSH targets, tags, and bundle names | FAM shows them as they are, also when they contain a secret. |
 
 So do not build a machine name, an SSH target, a tag, a bundle name, or a folder name from a secret.
 
-The home directory and the project base stay readable only as full paths: `/home/me` is not a part of `/home/me_old`. FAM hides a value that starts in such a path and goes on after its end, for example `me/key.json` in `/home/me/key.json`, in the first three rows. When the project is in the home directory, the end is the end of the project base.
+The home directory and the project base stay readable only as full paths: `/home/me` is not a part of `/home/me_old`. FAM hides a value that starts in such a path and goes on after its end, for example `me/key.json` in `/home/me/key.json`, in the first four rows. When the project is in the home directory, the end is the end of the project base.
 
 `fam check`, `fam plan`, and `fam apply` warn when the value of a secret is in text of the last row, as the full text or as a part of it. The warning gives the name of the secret and the kind of the text, for example "a user name", not the value. The warning checks machine names, SSH targets, tags, bundle names, the facts (user, home, hostname, shell, system, and CPU count), the project path, and the folder of the run log. It is about the current secrets, not about old values on a machine. It does not check the file name of the run log: its date, time, and process ID contain many short numbers by chance. Such a value is usually not a secret: move it to the `env` of a bundle. If it is a secret, change it and keep it out of that text.
 
@@ -444,6 +472,6 @@ A TOML merge writes the file again with sorted keys and without comments. A JSON
 
 ## Output and run logs
 
-Text, `--json`, and `--toon` print the same result structure (`internal/output`). Each run writes a JSON lines file to `~/.local/state/fam/runs/<run id>.jsonl` (or `$XDG_STATE_HOME/fam/runs/`): every command with its script, exit code, duration, stdout, and stderr, then the result. FAM does not log the content of files that it reads, nor stdin data.
+Text, `--json`, and `--toon` print the same result structure (`internal/output`). Each run writes a JSON lines file to `~/.local/state/fam/runs/<run id>.jsonl` (or `$XDG_STATE_HOME/fam/runs/`): every command with its script, exit code, duration, stdout, and stderr, then the result. FAM does not log the content of files that it reads, nor stdin data. So the diffs of a plan are only in the text output: the run log, `--json`, and `--toon` do not have them.
 
 Exit code of `fam`: `0` when every machine is OK (a plan with changes is OK), `1` otherwise.

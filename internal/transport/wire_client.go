@@ -24,18 +24,20 @@ var wireWorkerScript string
 
 // wireWorkerB64 is the compressed worker. sshd gives the launch command to the login shell as one
 // argument, and Linux allows 128 KiB for it, together with the speculative checks.
-var wireWorkerB64 = sync.OnceValue(func() string {
+var wireWorkerB64 = sync.OnceValue(func() string { return packB64(wireWorkerScript) })
+
+func packB64(s string) string {
 	var b bytes.Buffer
 	zw := zlib.NewWriter(&b)
-	_, _ = io.WriteString(zw, wireWorkerScript)
+	_, _ = io.WriteString(zw, s)
 	_ = zw.Close()
 	return base64.StdEncoding.EncodeToString(b.Bytes())
-})
+}
 
 // WireReq is one JSON request sent to the persistent Python wire worker (directly or via daemon).
 // Fields are scoped by Op:
 //   - cancel: TargetID
-//   - stat / read / write: Path, DataB64, Mode, Sudo, Verify
+//   - stat / read / write: Path, DataB64, Mode, Sudo, Verify, Want, Limit
 //   - symlink: Path, Target, Sudo
 //   - skill_check / skill_write: Dir, Marker, TarB64
 //   - exec: Script, StdinB64, Sudo, TimeoutMS
@@ -65,6 +67,8 @@ type WireReq struct {
 	Reqs        []SpecReq   `json:"reqs,omitempty"`
 	Items       []LoginItem `json:"items,omitempty"`
 	Term        string      `json:"term,omitempty"`
+	Want        string      `json:"want,omitempty"`
+	Limit       int64       `json:"limit,omitempty"`
 }
 
 // WireResp is one decoded JSON response from the persistent Python wire worker.
@@ -82,6 +86,8 @@ type WireResp struct {
 	SHA256      string              `json:"sha256,omitempty"`
 	Digest      string              `json:"digest,omitempty"`
 	DataB64     string              `json:"data_b64,omitempty"`
+	Size        int64               `json:"size,omitempty"`
+	Content     bool                `json:"content,omitempty"` // a "stat" also read the file into DataB64
 	Code        int                 `json:"code,omitempty"`
 	StdoutB64   string              `json:"stdout_b64,omitempty"`
 	StderrB64   string              `json:"stderr_b64,omitempty"`
@@ -130,6 +136,7 @@ func decodeFileInfo(resp WireResp) FileInfo {
 		Mode:   os.FileMode(resp.Mode),
 		SHA256: resp.SHA256,
 		Target: resp.Target,
+		Size:   resp.Size,
 	}
 }
 

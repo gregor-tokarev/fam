@@ -17,9 +17,9 @@ const (
 	TOON Format = "toon"
 )
 
-// Write writes the result in the format.
-func Write(w io.Writer, r *Run, f Format) error {
-	return WriteValue(w, r, f, func() { WriteText(w, r) })
+// Write writes the result in the format. color is only for text.
+func Write(w io.Writer, r *Run, f Format, color bool) error {
+	return WriteValue(w, r, f, func() { WriteText(w, r, color) })
 }
 
 // WriteValue writes a command result with the shared structured encoders.

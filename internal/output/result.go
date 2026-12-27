@@ -54,6 +54,8 @@ type TaskResult struct {
 	Error  string `json:"error,omitempty" toon:"error,omitempty"`
 	// Remove is true when the task removes something. Only the short text result uses it.
 	Remove bool `json:"-" toon:"-"`
+	// Diff is only for the text output: JSON, TOON, and the run log hold no file content.
+	Diff *Diff `json:"-" toon:"-"`
 }
 
 // RestartResult is the restart of one unit.

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/gregor-tokarev/fam/internal/config"
+	"github.com/gregor-tokarev/fam/internal/output"
 	"github.com/gregor-tokarev/fam/internal/secrets"
 	"github.com/gregor-tokarev/fam/internal/transport"
 )
@@ -124,9 +125,9 @@ func (t *BlockTask) Kind() string { return "block" }
 // Name implements Task.
 func (t *BlockTask) Name() string { return t.Path }
 
-func (t *BlockTask) want(cur []byte) []byte {
+// split returns the FAM blocks of a file, and the rest of it.
+func (t *BlockTask) split(cur []byte) (blocks, rest string) {
 	s := string(cur)
-	// Remove every old block.
 	for {
 		i := strings.Index(s, blockBegin)
 		if i < 0 {
@@ -140,8 +141,14 @@ func (t *BlockTask) want(cur []byte) []byte {
 		if end < len(s) && s[end] == '\n' {
 			end++
 		}
+		blocks += s[i:end]
 		s = s[:i] + s[end:]
 	}
+	return blocks, s
+}
+
+func (t *BlockTask) want(cur []byte) []byte {
+	_, s := t.split(cur)
 	if t.Top {
 		return []byte(t.Block + s)
 	}
@@ -178,6 +185,7 @@ func (t *BlockTask) Check(ctx context.Context, env *Env) (Check, error) {
 			Status: Change,
 			Detail: "create with the FAM block",
 			Plan:   writePrimPlan(p, want, mode, false, false, true, "", ""),
+			Diff:   env.contentDiff(nil, want),
 		}, nil
 	}
 	want := t.want(cur)
@@ -193,7 +201,19 @@ func (t *BlockTask) Check(ctx context.Context, env *Env) (Check, error) {
 		plan = writePrimPlan(p, want, mode, false, false, false, fi.SHA256, "")
 		plan.ifMode(fi)
 	}
-	return Check{Status: Change, Detail: detail, Plan: plan}, nil
+	// Compare only the blocks: the rest of the file belongs to the user, and can hold secrets that
+	// FAM does not know.
+	blocks, _ := t.split(cur)
+	diff := env.contentDiff([]byte(blocks), []byte(t.Block))
+	switch {
+	case diff == nil:
+	case strings.Count(blocks, blockBegin) != strings.Count(blocks, blockEnd):
+		// A block without an end holds lines of the user.
+		diff = &output.Diff{Note: fmt.Sprintf("a FAM block in this file has no end: FAM removes %d lines, also your lines before the next end marker", len(splitLines([]byte(blocks))))}
+	case blocks == t.Block:
+		diff.Note = "FAM moves its block to the " + map[bool]string{true: "start", false: "end"}[t.Top] + " of the file"
+	}
+	return Check{Status: Change, Detail: detail, Plan: plan, Diff: diff}, nil
 }
 
 // Apply implements Task.
@@ -372,7 +392,11 @@ func (t *OwnedRemoveTask) Check(ctx context.Context, env *Env) (Check, error) {
 	if line, _, _ := strings.Cut(string(data), "\n"); line != strings.TrimSuffix(t.Header, "\n") {
 		return Check{Status: Satisfied, Detail: "FAM did not write this file and keeps it"}, nil
 	}
-	return Check{Status: Change, Detail: "remove"}, nil
+	c := Check{Status: Change, Detail: "remove"}
+	if env.Diff {
+		c.Diff = secretsDiff(data, nil)
+	}
+	return c, nil
 }
 
 // Apply implements Task.
@@ -417,13 +441,13 @@ func (t *ManagedFileTask) Kind() string { return "file" }
 func (t *ManagedFileTask) Name() string { return t.Path }
 
 func (t *ManagedFileTask) specReqs(env *Env) []transport.SpecReq {
-	return []transport.SpecReq{specStat(false, env.Path(t.Path))}
+	return []transport.SpecReq{env.specStat(false, env.Path(t.Path), sha(t.Content))}
 }
 
 // Check implements Task.
 func (t *ManagedFileTask) Check(ctx context.Context, env *Env) (Check, error) {
 	p := env.Path(t.Path)
-	fi, err := env.T.Stat(ctx, p, false)
+	fi, err := env.stat(ctx, p, false, sha(t.Content))
 	if err != nil {
 		return Check{}, err
 	}
@@ -432,6 +456,7 @@ func (t *ManagedFileTask) Check(ctx context.Context, env *Env) (Check, error) {
 			Status: Change,
 			Detail: "create",
 			Plan:   writePrimPlan(p, t.Content, 0o644, false, false, true, "", ""),
+			Diff:   env.statDiff(p, fi, t.Content),
 		}, nil
 	}
 	if fi.Type != "file" {
@@ -440,18 +465,27 @@ func (t *ManagedFileTask) Check(ctx context.Context, env *Env) (Check, error) {
 	if fi.SHA256 == sha(t.Content) {
 		return Check{Status: Satisfied}, nil
 	}
-	cur, _, err := env.T.ReadFile(ctx, p, false)
-	if err != nil {
-		return Check{}, err
+	cur := fi.Data
+	if cur == nil {
+		if cur, _, err = env.T.ReadFile(ctx, p, false); err != nil {
+			return Check{}, err
+		}
 	}
 	if writtenByFAM(cur) {
+		if fi.Data != nil {
+			// The digest in the first line always changes. Show only the lines of the user.
+			_, body, _ := bytes.Cut(cur, []byte("\n"))
+			marker, _, _ := bytes.Cut(t.Content, []byte("\n"))
+			fi.Data = append(append(append([]byte{}, marker...), '\n'), body...)
+		}
 		return Check{
 			Status: Change,
 			Detail: "update",
 			Plan:   writePrimPlan(p, t.Content, 0o644, false, false, false, fi.SHA256, ""),
+			Diff:   env.statDiff(p, fi, t.Content),
 		}, nil
 	}
-	return Check{Status: Change, Detail: "replace a file that FAM did not write (FAM saves a copy)"}, nil
+	return Check{Status: Change, Detail: "replace a file that FAM did not write (FAM saves a copy)", Diff: env.statDiff(p, fi, t.Content)}, nil
 }
 
 // Apply implements Task.

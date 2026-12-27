@@ -22,6 +22,8 @@ type Env struct {
 	Project *Project
 	// Secrets are the secrets of the cockpit. FAM shows only their names.
 	Secrets []secrets.Secret
+	// Diff makes the checks compare the content of files, for the text of a plan.
+	Diff bool
 	// restarted holds the units that the last Service task restarted. The apply loop removes
 	// them from the restart requests made before that task.
 	restarted map[Unit]bool
