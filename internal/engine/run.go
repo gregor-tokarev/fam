@@ -356,7 +356,7 @@ func runMachine(ctx context.Context, opts Options, mr *machineRun, cockpitFacts 
 					specSpec, specEnv, specSects, specVerify = sp, se, ss, sv
 					expectedSHA = cf.RawSHA256
 					specReqs = buildSpecChecks(se, ss, opts.Mode == ModeApply && opts.Update)
-					specReqs = append(specReqs, specRead(false, se.Home(bundlesRecord)))
+					specReqs = append(specReqs, specRead(false, se.Home(bundlesRecord), transport.ReadOpts{}))
 				}
 			}
 		}

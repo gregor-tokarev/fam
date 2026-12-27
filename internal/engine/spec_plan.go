@@ -17,8 +17,8 @@ func specStat(sudo bool, p string) transport.SpecReq {
 	return transport.SpecReq{Key: transport.SpecKeyStat(sudo, p), Op: "stat", Path: p, Sudo: sudo}
 }
 
-func specRead(sudo bool, p string) transport.SpecReq {
-	return transport.SpecReq{Key: transport.SpecKeyRead(sudo, p), Op: "read", Path: p, Sudo: sudo}
+func specRead(sudo bool, p string, opts transport.ReadOpts) transport.SpecReq {
+	return transport.SpecReq{Key: transport.SpecKeyRead(sudo, p, opts), Op: "read", Path: p, Sudo: sudo, Home: opts.Home, Peers: opts.Peers}
 }
 
 func specExec(sudo bool, fullScript string, timeout time.Duration) transport.SpecReq {
