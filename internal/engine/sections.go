@@ -25,7 +25,7 @@ type VerifySpec struct {
 
 // buildSections returns the task sections of one machine in run order:
 // environment and secrets, agents, bundles (every machine, then the tags, then the machine),
-// skills, instructions.
+// agents that need Node.js, skills, instructions.
 func buildSections(ctx context.Context, env *Env, spec *config.Spec, staticOnly bool) ([]Section, []VerifySpec, error) {
 	var out []Section
 	envSec, err := environmentSection(env, spec, env.Secrets)
@@ -35,7 +35,7 @@ func buildSections(ctx context.Context, env *Env, spec *config.Spec, staticOnly 
 	out = append(out, envSec)
 	// Agents come after the environment, so that their installers see the variables (for
 	// example a proxy) and the secrets.
-	agentSec, err := agentsSection(env, spec)
+	agentSec, lateAgents, err := agentsSections(env, spec)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -61,6 +61,9 @@ func buildSections(ctx context.Context, env *Env, spec *config.Spec, staticOnly 
 			}
 			verify = append(verify, VerifySpec{Bundle: u.Bundle.Name, Name: name, Event: string(v.Event), Script: v.Script, Group: "bundle " + u.Bundle.Name, Gate: true})
 		}
+	}
+	if len(lateAgents.Tasks) > 0 {
+		out = append(out, lateAgents)
 	}
 	// The skills of the bundle tasks: each name once, across all bundles.
 	bundleSkills := map[string]string{}

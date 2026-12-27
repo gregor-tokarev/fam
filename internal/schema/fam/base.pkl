@@ -10,7 +10,7 @@ import "tasks.pkl" as t
 typealias Tag = String(matches(Regex("[A-Za-z0-9][A-Za-z0-9._-]*")))
 
 /// The coding agents that FAM manages.
-typealias AgentName = "claude"|"codex"|"antigravity"
+typealias AgentName = "claude"|"codex"|"antigravity"|"gemini"|"opencode"
 
 /// A bundle with an explicit state.
 ///
@@ -74,7 +74,8 @@ class Agent {
   ///
   /// FAM keeps all other keys of the file.
   /// Claude Code: `~/.claude/settings.json`. Codex: `~/.codex/config.toml`.
-  /// Antigravity CLI: `~/.gemini/antigravity-cli/settings.json`.
+  /// Antigravity CLI: `~/.gemini/antigravity-cli/settings.json`. Gemini CLI: `~/.gemini/settings.json`.
+  /// OpenCode: `~/.config/opencode/opencode.json`.
   settings: Dynamic
 
   /// A pinned CLI version, for example `"2.0.14"`.

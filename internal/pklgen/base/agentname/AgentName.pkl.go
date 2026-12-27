@@ -13,6 +13,8 @@ const (
 	Claude      AgentName = "claude"
 	Codex       AgentName = "codex"
 	Antigravity AgentName = "antigravity"
+	Gemini      AgentName = "gemini"
+	Opencode    AgentName = "opencode"
 )
 
 // String returns the string representation of AgentName
@@ -31,6 +33,10 @@ func (rcv *AgentName) UnmarshalBinary(data []byte) error {
 		*rcv = Codex
 	case "antigravity":
 		*rcv = Antigravity
+	case "gemini":
+		*rcv = Gemini
+	case "opencode":
+		*rcv = Opencode
 	default:
 		return fmt.Errorf(`illegal: "%s" is not a valid AgentName`, str)
 	}

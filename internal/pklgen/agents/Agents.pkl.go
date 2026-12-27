@@ -25,8 +25,8 @@ import (
 // `config.pkl` uses it with `agents = import("agents.pkl").agents`.
 // FAM knows the paths of each agent. Write settings only.
 type Agents struct {
-	// The agents. Supported keys: `"claude"` (Claude Code), `"codex"` (Codex), and `"antigravity"`
-	// (Google Antigravity CLI, `agy`).
+	// The agents. Supported keys: `"claude"` (Claude Code), `"codex"` (Codex), `"antigravity"`
+	// (Google Antigravity CLI, `agy`), `"gemini"` (Gemini CLI), and `"opencode"` (OpenCode).
 	Agents map[agentname.AgentName]base.Agent `pkl:"agents"`
 }
 

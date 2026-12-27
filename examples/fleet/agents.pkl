@@ -4,4 +4,5 @@ amends "@fam/Agents.pkl"
 agents {
   ["claude"] { settings { autoMemoryEnabled = false } }
   ["codex"] {}
+  ["opencode"] {}
 }

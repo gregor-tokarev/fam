@@ -158,6 +158,65 @@ func parseJSON(data []byte) (*omap, error) {
 	return m, nil
 }
 
+// parseJSONC also accepts comments, and trailing commas when commas is true. lossy reports that the
+// file has them, so a rewrite loses them.
+func parseJSONC(data []byte, commas bool) (m *omap, lossy bool, err error) {
+	if m, err = parseJSON(data); err == nil {
+		return m, false, nil
+	}
+	m, err = parseJSON(stripJSONC(data, commas))
+	return m, true, err
+}
+
+// stripJSONC blanks comments, and trailing commas when commas is true, outside strings.
+func stripJSONC(data []byte, commas bool) []byte {
+	out := bytes.Clone(data)
+	comma := -1     // a comma with a value before it, and only space and comments after it
+	prev := byte(0) // the last byte that is not space or a comment
+	for i := 0; i < len(out); i++ {
+		switch c := out[i]; {
+		case c == '"':
+			comma, prev = -1, c
+			for i++; i < len(out) && out[i] != '"'; i++ {
+				if out[i] == '\\' {
+					i++
+				}
+			}
+		case c == '/' && i+1 < len(out) && (out[i+1] == '/' || out[i+1] == '*'):
+			end, n := []byte("\n"), 0
+			if out[i+1] == '*' {
+				end, n = []byte("*/"), 2
+			}
+			j := bytes.Index(out[i+2:], end)
+			if j < 0 {
+				if n > 0 {
+					return out // an open comment: the parser reports it
+				}
+				j = len(out) - i - 2
+			}
+			stop := i + 2 + j + n
+			for ; i < stop; i++ {
+				out[i] = ' '
+			}
+			i--
+		case c == ',':
+			comma = i
+			if prev == '{' || prev == '[' || prev == ',' {
+				comma = -1
+			}
+			prev = c
+		case c == '}' || c == ']':
+			if commas && comma >= 0 {
+				out[comma] = ' '
+			}
+			comma, prev = -1, c
+		case c != ' ' && c != '\t' && c != '\n' && c != '\r':
+			comma, prev = -1, c
+		}
+	}
+	return out
+}
+
 func decodeJSON(dec *json.Decoder) (any, error) {
 	tok, err := dec.Token()
 	if err != nil {
@@ -406,7 +465,9 @@ func equalValues(a, b any) bool {
 	}
 }
 
-// MergeTask merges keys into a JSON or TOML file.
+// MergeTask merges keys into a JSON or TOML file. The format "json-comments" is JSON of a tool that
+// accepts comments, and "jsonc" also accepts trailing commas. FAM writes plain JSON, so it first
+// saves a copy of a file with comments.
 type MergeTask struct {
 	base
 	Path   string
@@ -432,27 +493,19 @@ func (t *MergeTask) Name() string {
 // Restarts implements Restarter.
 func (t *MergeTask) Restarts() []Unit { return t.units }
 
-func (t *MergeTask) compute(ctx context.Context, env *Env) (out []byte, keys []string, fi transport.FileInfo, mode os.FileMode, err error) {
+func (t *MergeTask) compute(ctx context.Context, env *Env) (out []byte, keys []string, fi transport.FileInfo, mode os.FileMode, lossy bool, err error) {
 	p := env.Path(t.Path)
 	data, fi, err := env.T.ReadFileInfo(ctx, p, t.sudo)
 	if err != nil {
-		return nil, nil, transport.FileInfo{}, 0, err
+		return nil, nil, transport.FileInfo{}, 0, false, err
 	}
 	mode = t.Mode
 	if fi.Exists && fi.Type == "file" {
 		mode = fi.Mode.Perm()
 	}
-	var doc *omap
-	switch t.Format {
-	case "json":
-		doc, err = parseJSON(data)
-	case "toml":
-		doc, err = parseTOML(data)
-	default:
-		return nil, nil, transport.FileInfo{}, 0, fmt.Errorf("unknown merge format %q", t.Format)
-	}
+	doc, lossy, err := t.parse(p, data)
 	if err != nil {
-		return nil, nil, transport.FileInfo{}, 0, fmt.Errorf("%s is not valid %s: %v. FAM does not change it", p, strings.ToUpper(t.Format), err)
+		return nil, nil, transport.FileInfo{}, 0, false, err
 	}
 	if t.Absent {
 		removeFrom(doc, t.Values, "", &keys)
@@ -460,23 +513,43 @@ func (t *MergeTask) compute(ctx context.Context, env *Env) (out []byte, keys []s
 		mergeInto(doc, t.Values, "", &keys)
 	}
 	if len(keys) == 0 {
-		return nil, nil, fi, mode, nil
+		return nil, nil, fi, mode, false, nil
 	}
 	switch t.Format {
-	case "json":
+	case "json", "json-comments", "jsonc":
 		var buf bytes.Buffer
 		if err := writeJSON(&buf, doc, ""); err != nil {
-			return nil, nil, transport.FileInfo{}, 0, err
+			return nil, nil, transport.FileInfo{}, 0, false, err
 		}
 		buf.WriteString("\n")
 		out = buf.Bytes()
 	case "toml":
 		out, err = toml.Marshal(toPlain(doc))
 		if err != nil {
-			return nil, nil, transport.FileInfo{}, 0, err
+			return nil, nil, transport.FileInfo{}, 0, false, err
 		}
 	}
-	return out, keys, fi, mode, nil
+	return out, keys, fi, mode, lossy, nil
+}
+
+// parse reads the file at p in the format of the task. lossy: see parseJSONC.
+func (t *MergeTask) parse(p string, data []byte) (doc *omap, lossy bool, err error) {
+	name := "JSON"
+	switch t.Format {
+	case "json":
+		doc, err = parseJSON(data)
+	case "json-comments", "jsonc":
+		doc, lossy, err = parseJSONC(data, t.Format == "jsonc")
+	case "toml":
+		name = "TOML"
+		doc, err = parseTOML(data)
+	default:
+		return nil, false, fmt.Errorf("unknown merge format %q", t.Format)
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("%s is not valid %s: %v. FAM does not change it", p, name, err)
+	}
+	return doc, lossy, nil
 }
 
 func (t *MergeTask) specReqs(env *Env) []transport.SpecReq {
@@ -485,7 +558,7 @@ func (t *MergeTask) specReqs(env *Env) []transport.SpecReq {
 
 // Check implements Task.
 func (t *MergeTask) Check(ctx context.Context, env *Env) (Check, error) {
-	out, keys, fi, mode, err := t.compute(ctx, env)
+	out, keys, fi, mode, lossy, err := t.compute(ctx, env)
 	if err != nil {
 		return Check{}, err
 	}
@@ -497,6 +570,9 @@ func (t *MergeTask) Check(ctx context.Context, env *Env) (Check, error) {
 		verb = "remove "
 	} else if !fi.Exists {
 		verb = "create with "
+	}
+	if lossy {
+		return Check{Status: Change, Detail: verb + strings.Join(keys, ", ") + " (removes the comments; FAM saves a copy)"}, nil
 	}
 	p := env.Path(t.Path)
 	var plan *PrimPlan
@@ -515,32 +591,31 @@ func (t *MergeTask) Check(ctx context.Context, env *Env) (Check, error) {
 
 // Apply implements Task.
 func (t *MergeTask) Apply(ctx context.Context, env *Env) (string, error) {
-	out, keys, _, mode, err := t.compute(ctx, env)
+	out, keys, _, mode, lossy, err := t.compute(ctx, env)
 	if err != nil {
 		return "", err
 	}
 	if len(keys) == 0 {
 		return "no change", nil
 	}
-	if err := env.T.WriteFile(ctx, env.Path(t.Path), out, mode, t.sudo); err != nil {
+	p, detail := env.Path(t.Path), "merged"
+	if lossy {
+		r, err := env.ShOK(ctx, fmt.Sprintf(`b=%[1]s.fam-backup-$(date +%%Y%%m%%d%%H%%M%%S); cp -p -- %[1]s "$b" && echo "$b"`, transport.Quote(p)), t.sudo, "save a copy of "+p)
+		if err != nil {
+			return "", sudoHint(err, t.sudo, "merge")
+		}
+		detail = "merged without the comments (they are in " + r.Out() + ")"
+	}
+	if err := env.T.WriteFile(ctx, p, out, mode, t.sudo); err != nil {
 		return "", sudoHint(err, t.sudo, "merge")
 	}
-	return "merged", nil
+	return detail, nil
 }
 
 func (t *MergeTask) checkBytes(p string, data []byte) ([]string, error) {
-	var doc *omap
-	var err error
-	switch t.Format {
-	case "json":
-		doc, err = parseJSON(data)
-	case "toml":
-		doc, err = parseTOML(data)
-	default:
-		return nil, fmt.Errorf("unknown merge format %q", t.Format)
-	}
+	doc, _, err := t.parse(p, data)
 	if err != nil {
-		return nil, fmt.Errorf("%s is not valid %s: %v. FAM does not change it", p, strings.ToUpper(t.Format), err)
+		return nil, err
 	}
 	var keys []string
 	if t.Absent {

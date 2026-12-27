@@ -146,8 +146,14 @@ func DetectAgents() []string {
 			found = append(found, name)
 			return
 		}
-		if _, err := os.Stat(filepath.Join(home, ".local", "bin", bin)); err == nil {
-			found = append(found, name)
+		// The folders of the installers. A new install is not in PATH yet.
+		for _, d := range []string{".local/bin", ".opencode/bin"} {
+			if fi, err := os.Stat(filepath.Join(home, d, bin)); err == nil && fi.Mode().IsRegular() && fi.Mode()&0o111 != 0 {
+				found = append(found, name)
+				return
+			}
+		}
+		if dir == "" {
 			return
 		}
 		if _, err := os.Stat(filepath.Join(home, dir)); err == nil {
@@ -157,6 +163,10 @@ func DetectAgents() []string {
 	check("claude", "claude", ".claude")
 	check("codex", "codex", ".codex")
 	check("antigravity", "agy", filepath.Join(".gemini", "antigravity-cli"))
+	// ~/.gemini also belongs to the Antigravity CLI, and it stays after a move from Gemini CLI to
+	// it, so only the program counts.
+	check("gemini", "gemini", "")
+	check("opencode", "opencode", filepath.Join(".config", "opencode"))
 	return found
 }
 

@@ -50,7 +50,7 @@ FAM halts before writing on conflicts:
 - **Legacy `skills/`**: FAM no longer auto-copies `skills/`. Use `new fam.AgentSkill { source = "../skills/<n>" }` in a bundle or `state = "absent"`.
 - **Antigravity `~/.gemini/config/skills` dir**: FAM symlinks it to `~/.agents/skills`. Move needed skills into a bundle and remove the real dir via SSH.
 - **Unmanaged `GitHubRelease` binary**: `~/.local/bin/<bin>` without `~/.local/state/fam/releases/<bin>.json`. Delete binary.
-- **Agent paths**: `claude` (`~/.claude/{settings.json,CLAUDE.md,skills/<n>}`), `codex` (`~/.codex/{config.toml,AGENTS.md}`), `antigravity` (`~/.gemini/antigravity-cli/settings.json`, `~/.gemini/{AGENTS.md,config/skills}`).
+- **Agent paths**: `claude` (`~/.claude/{settings.json,CLAUDE.md,skills/<n>}`), `codex` (`~/.codex/{config.toml,AGENTS.md}`), `antigravity` (`~/.gemini/antigravity-cli/settings.json`, `~/.gemini/{AGENTS.md,config/skills}`), `gemini` (`~/.gemini/{settings.json,AGENTS.md}`, needs npm), `opencode` (`~/.config/opencode/{opencode.json,AGENTS.md}`).
 
 ## Platform and Logs
 

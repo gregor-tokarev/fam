@@ -9,7 +9,8 @@ type Agent struct {
 	//
 	// FAM keeps all other keys of the file.
 	// Claude Code: `~/.claude/settings.json`. Codex: `~/.codex/config.toml`.
-	// Antigravity CLI: `~/.gemini/antigravity-cli/settings.json`.
+	// Antigravity CLI: `~/.gemini/antigravity-cli/settings.json`. Gemini CLI: `~/.gemini/settings.json`.
+	// OpenCode: `~/.config/opencode/opencode.json`.
 	Settings pkl.Object `pkl:"settings"`
 
 	// A pinned CLI version, for example `"2.0.14"`.
