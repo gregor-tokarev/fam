@@ -146,9 +146,12 @@ func DetectAgents() []string {
 			found = append(found, name)
 			return
 		}
-		if _, err := os.Stat(filepath.Join(home, ".local", "bin", bin)); err == nil {
-			found = append(found, name)
-			return
+		// The folders of the installers. A new install is not in PATH yet.
+		for _, d := range []string{".local/bin", ".opencode/bin"} {
+			if fi, err := os.Stat(filepath.Join(home, d, bin)); err == nil && fi.Mode().IsRegular() && fi.Mode()&0o111 != 0 {
+				found = append(found, name)
+				return
+			}
 		}
 		if dir == "" {
 			return

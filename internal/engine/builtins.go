@@ -45,8 +45,15 @@ func envScript(spec *config.Spec) []byte {
 	var b strings.Builder
 	b.WriteString("# Written by FAM. Do not edit. FAM replaces this file on each apply.\n")
 	b.WriteString("# Shells load it from a marked block in ~/.zshenv, ~/.bashrc, and ~/.profile.\n")
-	dirs := []string{"~/.local/bin"}
+	var dirs []string
 	seenDirs := map[string]bool{"~/.local/bin": true}
+	for _, a := range spec.Agents {
+		if d := agentDefs[a.Name].path; d != "" && !seenDirs[d] {
+			dirs = append(dirs, d)
+			seenDirs[d] = true
+		}
+	}
+	dirs = append(dirs, "~/.local/bin")
 	for _, u := range spec.Bundles {
 		if u.State != "present" || u.Skipped() {
 			continue
@@ -56,12 +63,6 @@ func envScript(spec *config.Spec) []byte {
 				dirs = append(dirs, d)
 				seenDirs[d] = true
 			}
-		}
-	}
-	for _, a := range spec.Agents {
-		if d := agentDefs[a.Name].path; d != "" && !seenDirs[d] {
-			dirs = append(dirs, d)
-			seenDirs[d] = true
 		}
 	}
 	// FAM prepends in reverse order, so the first directory is first in PATH.

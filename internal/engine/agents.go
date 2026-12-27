@@ -35,14 +35,15 @@ type agentDef struct {
 	install    func(version string) string
 	update     func(version string) string
 	versionCmd string
-	// path is a PATH entry for an agent that does not install into ~/.local/bin.
+	// path is a PATH entry for an agent that does not install into ~/.local/bin. It comes before the
+	// folders of the bundles, so that another copy there does not hide a pinned version.
 	path string
 	// afterBundles is true when the agent needs a program that a bundle can install (Node.js).
 	afterBundles bool
 	// settingsBase are settings that the agent always needs. The user settings win.
 	settingsBase func() *omap
 	// pinSettings are settings that keep a pinned version (no automatic update).
-	pinSettings func() *omap
+	pinSettings func(version string) *omap
 	// noPin is true when the official installer gives only the latest version.
 	noPin bool
 	// links are the links that let the agent find the instructions and the skills, when the
@@ -112,7 +113,7 @@ case "$m" in
 esac`
 		},
 		versionCmd: "claude --version",
-		pinSettings: func() *omap {
+		pinSettings: func(string) *omap {
 			env := newOmap()
 			env.set("DISABLE_AUTOUPDATER", "1")
 			m := newOmap()
@@ -149,7 +150,7 @@ case "$m" in
 esac`
 		},
 		versionCmd: "codex --version",
-		pinSettings: func() *omap {
+		pinSettings: func(string) *omap {
 			m := newOmap()
 			m.set("check_for_update_on_startup", false)
 			return m
@@ -184,7 +185,7 @@ fi`
 	"gemini": {
 		binary:       "gemini",
 		settings:     "~/.gemini/settings.json",
-		format:       "json",
+		format:       "jsonc",
 		afterBundles: true,
 		install:      geminiInstall,
 		update:       geminiInstall,
@@ -199,7 +200,7 @@ fi`
 			m.set("context", context)
 			return m
 		},
-		pinSettings: func() *omap {
+		pinSettings: func(string) *omap {
 			general := newOmap()
 			general.set("enableAutoUpdate", false)
 			m := newOmap()
@@ -212,7 +213,7 @@ fi`
 	"opencode": {
 		binary:   "opencode",
 		settings: "~/.config/opencode/opencode.json",
-		format:   "json",
+		format:   "jsonc",
 		path:     "~/.opencode/bin",
 		install: func(v string) string {
 			args := " --no-modify-path"
@@ -229,10 +230,14 @@ fi`
 			return installMethod("opencode") + "\nopencode upgrade" + v
 		},
 		versionCmd: "opencode --version",
-		// OpenCode 1 knows only this name. OpenCode 2 reads it as `update = "disable"`.
-		pinSettings: func() *omap {
+		// In OpenCode 2, `update` wins over the old name. OpenCode 1 knows only the old name.
+		pinSettings: func(v string) *omap {
 			m := newOmap()
-			m.set("autoupdate", false)
+			if v = strings.TrimPrefix(v, "v"); strings.HasPrefix(v, "1.") || strings.HasPrefix(v, "0.") {
+				m.set("autoupdate", false)
+			} else {
+				m.set("update", "disable")
+			}
 			return m
 		},
 		// OpenCode reads ~/.agents/skills. Without this link it reads ~/.claude/CLAUDE.md.
@@ -244,7 +249,11 @@ func geminiInstall(v string) string {
 	if v == "" {
 		v = "latest"
 	}
-	return "npm install -g " + transport.Quote("@google/gemini-cli@"+v)
+	// npm does not replace the program of the Homebrew formula, which Homebrew disabled in December 2026.
+	return `p=$(command -v gemini); case "$(readlink -f "$p" 2>/dev/null || readlink "$p")" in
+  */Cellar/gemini-cli/*) echo "Homebrew installed Gemini CLI, and its formula gets no updates. Run: brew uninstall gemini-cli. Then run fam apply again." >&2; exit 1 ;;
+esac
+npm install -g ` + transport.Quote("@google/gemini-cli@"+v)
 }
 
 // agentsSections returns the agents that install before the bundles and those that install after them.
@@ -268,7 +277,7 @@ func agentsSections(env *Env, spec *config.Spec) (before, after Section, err err
 		if v != "" && def.noPin {
 			return before, after, fmt.Errorf("agent %s: FAM cannot pin a version, because its installer gives only the latest version. Remove `version`", a.Name)
 		}
-		pt := &PackageTask{base: g, Binary: def.binary, Install: def.install(v), UpdateSh: def.update(v), VersionCmd: def.versionCmd, Pin: v}
+		pt := &PackageTask{base: g, Binary: def.binary, Install: def.install(v), UpdateSh: def.update(v), VersionCmd: def.versionCmd, Pin: v, Dir: def.path}
 		if strings.HasPrefix(pt.UpdateSh, installMethod(def.binary)) {
 			pt.MethodSh = installMethod(def.binary) + "\nprintf '%s\\n' \"$m\""
 		}
@@ -292,7 +301,7 @@ func agentsSections(env *Env, spec *config.Spec) (before, after Section, err err
 			mergeInto(own, def.settingsBase(), "", &changed)
 		}
 		if v != "" && def.pinSettings != nil {
-			mergeInto(own, def.pinSettings(), "", &changed)
+			mergeInto(own, def.pinSettings(v), "", &changed)
 		}
 		mergeInto(own, settings, "", &changed)
 		settings = own

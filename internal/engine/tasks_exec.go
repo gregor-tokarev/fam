@@ -122,6 +122,8 @@ type PackageTask struct {
 	// SkipUpdate turns the update off for this run, with this detail. FAM sets it before the
 	// apply loop when the verify scripts of the bundle pass.
 	SkipUpdate string
+	// Dir is a folder of the binary (`~/…`) that is in PATH only after FAM writes env.sh.
+	Dir string
 	// MethodSh prints how an agent was installed (see installMethodTools). readMethods keeps the
 	// answer in method, so that the update does not wait for package managers that it does not use.
 	MethodSh string
@@ -159,8 +161,16 @@ func (t *PackageTask) bin(env *Env) string {
 	return t.Binary
 }
 
+// pathSh adds Dir to PATH as env.sh does, so that a plan before the first apply finds the binary.
+func (t *PackageTask) pathSh() string {
+	if t.Dir == "" {
+		return ""
+	}
+	return envPathLine(t.Dir)
+}
+
 func (t *PackageTask) binCheckScript(env *Env) string {
-	return "if command -v " + transport.Quote(t.bin(env)) + " >/dev/null 2>&1; then exit 0; else exit 3; fi"
+	return t.pathSh() + "if command -v " + transport.Quote(t.bin(env)) + " >/dev/null 2>&1; then exit 0; else exit 3; fi"
 }
 
 func (t *PackageTask) specReqs(env *Env) []transport.SpecReq {
@@ -206,6 +216,9 @@ func (t *PackageTask) versionScript(env *Env) string {
 	cmd := t.VersionCmd
 	if b := t.bin(env); b != t.Binary && strings.HasPrefix(cmd, t.Binary+" ") {
 		cmd = transport.Quote(b) + cmd[len(t.Binary):]
+	}
+	if cmd != "" {
+		cmd = t.pathSh() + cmd
 	}
 	return cmd
 }
