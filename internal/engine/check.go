@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"os/user"
+	"path"
 	"regexp"
 	"runtime"
 	"slices"
@@ -276,17 +277,32 @@ func shownFacts(m config.Machine, f *facts.Facts) []shown {
 		out = append(out, shown{"a tag", t})
 	}
 	if f != nil {
-		out = append(out, shown{"a user name", f.User}, shown{"a home directory", f.Home}, shown{"a hostname", f.Hostname}, shown{"a shell", f.Shell})
+		out = append(out, shown{"a user name", f.User}, shown{"a hostname", f.Hostname}, shown{"a shell", f.Shell})
 		for _, t := range []string{f.OS, f.Distro, f.DistroVersion, f.Arch, f.Libc, f.Init} {
 			out = append(out, shown{"a system fact", t})
 		}
+		if f.CPUs > 0 {
+			out = append(out, shown{"a system fact", strconv.Itoa(f.CPUs)})
+		}
+		out = append(out, shownPath("a home directory", f.Home)...)
 	}
 	return out
 }
 
-// shownPaths are the paths on this computer that FAM shows. logDir can be "".
+// shownPaths are the paths on this computer that FAM shows. logDir can be "". The file name of the
+// run log is not in them: its date, time, and process ID match many short values by chance.
 func shownPaths(p *Project, home, logDir string) []shown {
-	return []shown{{"a home directory", home}, {"the project path", p.Base}, {"the project path", p.ConfigPath}, {"the run log path", logDir}}
+	return slices.Concat(shownPath("a home directory", home), shownPath("the project path", p.Base),
+		shownPath("the project path", p.ConfigPath), shownPath("the run log path", logDir))
+}
+
+// shownPath is a path as it is written, for example in the facts, and in the clean form that
+// task details and labels have.
+func shownPath(kind, p string) []shown {
+	if p == "" {
+		return nil
+	}
+	return []shown{{kind, p}, {kind, path.Clean(p)}}
 }
 
 // shownSecrets warns about each secret with a value in text that FAM shows. The warning gives

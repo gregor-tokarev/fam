@@ -211,9 +211,9 @@ So do not build a machine name, an SSH target, a tag, a bundle name, or a folder
 
 The home directory and the project base stay readable only as full paths: `/home/me` is not a part of `/home/me_old`. FAM hides a value that starts in such a path and goes on after its end, for example `me/key.json` in `/home/me/key.json`, in the first three rows. When the project is in the home directory, the end is the end of the project base.
 
-`fam check`, `fam plan`, and `fam apply` warn when the value of a secret is in text of the last row, as the full text or as a part of it. The warning gives the name of the secret and the kind of the text, for example "a user name", not the value. It is about the current secrets, not about old values on a machine. Such a value is usually not a secret: move it to the `env` of a bundle. If it is a secret, change it and keep it out of that text.
+`fam check`, `fam plan`, and `fam apply` warn when the value of a secret is in text of the last row, as the full text or as a part of it. The warning gives the name of the secret and the kind of the text, for example "a user name", not the value. The warning checks machine names, SSH targets, tags, bundle names, the facts (user, home, hostname, shell, system, and CPU count), the project path, and the folder of the run log. It is about the current secrets, not about old values on a machine. It does not check the file name of the run log: its date, time, and process ID contain many short numbers by chance. Such a value is usually not a secret: move it to the `env` of a bundle. If it is a secret, change it and keep it out of that text.
 
-`fam check` knows less than `fam plan`: the config, the project path, and these facts of the cockpit: user, home, hostname, operating system, architecture, and the shell in `$SHELL`. It does not know the facts of workers or the path of the run log.
+`fam check` knows less than `fam plan`: the config, the project path, and these facts of the cockpit: user, home, hostname, operating system, architecture, and the shell in `$SHELL`. It does not know the CPU count, the facts of workers, or the path of the run log.
 
 ### Infisical
 

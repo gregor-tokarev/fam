@@ -171,6 +171,12 @@ func Run(ctx context.Context, opts Options) *output.Run {
 							text = append(text, shown{"a bundle name", name})
 						}
 					}
+					// A bundle can have only verify scripts.
+					for _, v := range r.Verify {
+						if !strings.HasPrefix(v.Bundle, "agent ") {
+							text = append(text, shown{"a bundle name", v.Bundle})
+						}
+					}
 					r.Warnings = append(r.Warnings, shownSecrets(secretList, redactor, text)...)
 				}
 			}
