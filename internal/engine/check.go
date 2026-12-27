@@ -5,7 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
+	"os/user"
+	"path"
 	"regexp"
+	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -42,7 +47,22 @@ func CheckProject(ctx context.Context, project *Project) (result CheckResult) {
 	result.Problems = []Problem{}
 	result.Machines = []config.Machine{}
 	seen := map[string]bool{}
-	redactor := output.NewRedactor(nil)
+	home, _ := os.UserHomeDir()
+	known := output.Known{Paths: []string{home, project.Base}}
+	redactor := output.NewRedactor(nil, known)
+	addProblem := func(p Problem) {
+		key := fmt.Sprintf("%s:%s:%d:%s", p.Severity, p.File, p.Line, p.Message)
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		result.Problems = append(result.Problems, p)
+		if p.Severity == "error" {
+			result.Errors++
+		} else {
+			result.Warnings++
+		}
+	}
 	add := func(severity, file string, err error) {
 		if err == nil {
 			return
@@ -52,11 +72,12 @@ func CheckProject(ctx context.Context, project *Project) (result CheckResult) {
 		if errors.As(err, &ee) {
 			p.File = ee.Path
 			p.Pkl = redactor.String(ee.Err.Error())
-			if m := pklPosition.FindStringSubmatch(p.Pkl); len(m) > 0 {
+			if m := pklPosition.FindStringSubmatch(ee.Err.Error()); len(m) > 0 {
 				p.File = m[2]
 				if u, e := url.Parse(p.File); e == nil && u.Scheme == "file" {
 					p.File = u.Path
 				}
+				p.File = redactor.Detail(p.File)
 				p.Line, _ = strconv.Atoi(m[1])
 			}
 			// Keep the complete Pkl diagnostic separately and preserve its message in text output.
@@ -70,17 +91,7 @@ func CheckProject(ctx context.Context, project *Project) (result CheckResult) {
 				p.Message = strings.TrimSuffix(p.Message, ".") + ". " + h
 			}
 		}
-		key := fmt.Sprintf("%s:%s:%d:%s", p.Severity, p.File, p.Line, p.Message)
-		if seen[key] {
-			return
-		}
-		seen[key] = true
-		result.Problems = append(result.Problems, p)
-		if severity == "error" {
-			result.Errors++
-		} else {
-			result.Warnings++
-		}
+		addProblem(p)
 	}
 	defer func() { result.OK = result.Errors == 0 }()
 	pkg, err := schema.Current()
@@ -124,7 +135,7 @@ func CheckProject(ctx context.Context, project *Project) (result CheckResult) {
 	} else if sec != nil {
 		// Check never calls Infisical: it uses the cache of the last plan or apply.
 		src, err := loadSecrets(ctx, sec, project.Base, false, true)
-		redactor = output.NewRedactor(src.values())
+		redactor = output.NewRedactor(src.values(), known)
 		list = src.List
 		secretsOK = err == nil
 		switch {
@@ -149,7 +160,8 @@ func CheckProject(ctx context.Context, project *Project) (result CheckResult) {
 		}
 	}
 	type evalOut struct {
-		errs []error
+		errs    []error
+		bundles []shown
 	}
 	outs := make([]evalOut, len(jobs))
 	var wg sync.WaitGroup
@@ -187,6 +199,9 @@ func CheckProject(ctx context.Context, project *Project) (result CheckResult) {
 				outs[idx].errs = []error{err}
 				return
 			}
+			for _, u := range spec.Bundles {
+				outs[idx].bundles = append(outs[idx].bundles, shown{"a bundle name", u.Bundle.Name})
+			}
 			if secretsOK {
 				for _, message := range missingSecrets(spec, list) {
 					errs = append(errs, errors.New(message))
@@ -200,6 +215,25 @@ func CheckProject(ctx context.Context, project *Project) (result CheckResult) {
 		}()
 	}
 	wg.Wait()
+	text := shownPaths(project, home, "")
+	for _, m := range result.Machines {
+		var f *facts.Facts
+		if m.IsCockpit() {
+			// Only the facts that need no command.
+			f = &facts.Facts{Home: home, OS: runtime.GOOS, Arch: runtime.GOARCH, Shell: os.Getenv("SHELL")}
+			f.Hostname, _ = os.Hostname()
+			if u, err := user.Current(); err == nil {
+				f.User = u.Username
+			}
+		}
+		text = append(text, shownFacts(m, f)...)
+	}
+	for _, o := range outs {
+		text = append(text, o.bundles...)
+	}
+	for _, message := range shownSecrets(list, redactor, text) {
+		addProblem(Problem{Severity: "warning", File: project.ConfigPath, Message: message})
+	}
 	for _, o := range outs {
 		for _, err := range o.errs {
 			add("error", project.ConfigPath, err)
@@ -225,6 +259,72 @@ func missingSecrets(spec *config.Spec, list []secrets.Secret) []string {
 				messages = append(messages, fmt.Sprintf("bundle %s needs secret %s, but the config secrets do not supply it", u.Bundle.Name, name))
 				seen[name] = true
 			}
+		}
+	}
+	return messages
+}
+
+// shown is text that FAM shows as it is, also when it contains a secret. kind names the field.
+type shown struct{ kind, text string }
+
+// shownFacts are the facts of a machine that FAM shows. f can be nil.
+func shownFacts(m config.Machine, f *facts.Facts) []shown {
+	out := []shown{{"a machine name", m.Name}}
+	if !m.IsCockpit() {
+		out = append(out, shown{"an SSH target", m.Target()})
+	}
+	for _, t := range m.Tags {
+		out = append(out, shown{"a tag", t})
+	}
+	if f != nil {
+		out = append(out, shown{"a user name", f.User}, shown{"a hostname", f.Hostname}, shown{"a shell", f.Shell})
+		for _, t := range []string{f.OS, f.Distro, f.DistroVersion, f.Arch, f.Libc, f.Init} {
+			out = append(out, shown{"a system fact", t})
+		}
+		if f.CPUs > 0 {
+			out = append(out, shown{"a system fact", strconv.Itoa(f.CPUs)})
+		}
+		out = append(out, shownPath("a home directory", f.Home)...)
+	}
+	return out
+}
+
+// shownPaths are the paths on this computer that FAM shows. logDir can be "". The file name of the
+// run log is not in them: its date, time, and process ID match many short values by chance.
+func shownPaths(p *Project, home, logDir string) []shown {
+	return slices.Concat(shownPath("a home directory", home), shownPath("the project path", p.Base),
+		shownPath("the project path", p.ConfigPath), shownPath("the run log path", logDir))
+}
+
+// shownPath is a path as it is written, for example in the facts, and in the clean form that
+// task details and labels have.
+func shownPath(kind, p string) []shown {
+	if p == "" {
+		return nil
+	}
+	return []shown{{kind, p}, {kind, path.Clean(p)}}
+}
+
+// shownSecrets warns about each secret with a value in text that FAM shows. The warning gives
+// the name of the secret and the kind of the text, never the value. A name can contain the value
+// of another secret, so FAM hides the values in it.
+func shownSecrets(list []secrets.Secret, rd *output.Redactor, text []shown) []string {
+	var messages []string
+	for _, s := range list {
+		v := strings.TrimSpace(s.Value)
+		if v == "" {
+			continue
+		}
+		var kinds []string
+		for _, t := range text {
+			if strings.Contains(t.text, v) && !slices.Contains(kinds, t.kind) {
+				kinds = append(kinds, t.kind)
+			}
+		}
+		if len(kinds) > 0 {
+			messages = append(messages, fmt.Sprintf("the value of secret %s is in text that FAM shows as it is: %s. "+
+				"FAM hides the value in script output and errors, but not there. If the value is not a secret, move it to the `env` of a bundle. "+
+				"If it is a secret, change it and keep it out of that text", rd.String(s.Name), strings.Join(kinds, ", ")))
 		}
 	}
 	return messages

@@ -116,12 +116,11 @@ func (r *Reporter) Stop() {
 	r.clear()
 }
 
-// SetSecrets sets the secret values that the progress lines hide.
-func (r *Reporter) SetSecrets(values []string) {
+// SetRedactor sets the redactor for the secret values in the progress lines.
+func (r *Reporter) SetRedactor(rd *output.Redactor) {
 	if r == nil {
 		return
 	}
-	rd := output.NewRedactor(values)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.redactor = rd
@@ -193,7 +192,7 @@ func (m *Machine) Stage(stage string) {
 	m.begin()
 	m.stage, m.task, m.logged = stage, "", false
 	if !m.r.live {
-		m.r.plain(m.name + ": " + stage)
+		m.r.plain(m.name + ": " + m.r.redactor.Detail(stage))
 	}
 }
 
@@ -262,7 +261,7 @@ func (m *Machine) begin() {
 
 // plain writes one plain line. The caller holds the lock.
 func (r *Reporter) plain(msg string) {
-	fmt.Fprintf(r.w, "fam: %s\n", r.redactor.String(msg))
+	fmt.Fprintf(r.w, "fam: %s\n", msg)
 }
 
 // logSlow writes a plain line for each task that runs for a long time. The caller holds the lock.
@@ -278,13 +277,13 @@ func (r *Reporter) logSlow() {
 
 // progress is the stage, the counter, and the task of the machine.
 func (m *Machine) progress() string {
-	s := m.stage
+	s := m.r.redactor.Detail(m.stage)
 	// Steps that run at the same time report only the count, without a task name.
 	if m.total > 0 && m.stage == m.count && (m.task != "" || m.index > 0) {
 		s += fmt.Sprintf(" %d/%d", m.index, m.total)
 	}
 	if m.task != "" {
-		s += ": " + m.task
+		s += ": " + m.r.redactor.Detail(m.task)
 	}
 	return s
 }
@@ -360,7 +359,7 @@ func (r *Reporter) draw() {
 	}
 	for _, l := range lines {
 		b.WriteString("\r\x1b[2K")
-		b.WriteString(truncate(r.redactor.String(l), cols-1))
+		b.WriteString(truncate(l, cols-1))
 		b.WriteString("\n")
 	}
 	b.WriteString("\x1b[J")
