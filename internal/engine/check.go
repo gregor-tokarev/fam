@@ -165,6 +165,7 @@ func CheckProject(ctx context.Context, project *Project) (result CheckResult) {
 	}
 	type evalOut struct {
 		errs    []error
+		warns   []string
 		bundles []shown
 		// needsSecrets is true when a bundle needs a secret and check does not know the names.
 		needsSecrets bool
@@ -209,7 +210,13 @@ func CheckProject(ctx context.Context, project *Project) (result CheckResult) {
 				outs[idx].bundles = append(outs[idx].bundles, shown{"a bundle name", u.Bundle.Name})
 			}
 			if secretsOK {
-				for _, message := range missingSecrets(spec, list) {
+				missing := missingSecrets(spec, list)
+				if sec == nil {
+					// The project has no secrets yet, for example after `fam import`: the tools can
+					// have their own login on the machine.
+					outs[idx].warns, missing = missing, nil
+				}
+				for _, message := range missing {
 					errs = append(errs, errors.New(message))
 				}
 			}
@@ -244,6 +251,9 @@ func CheckProject(ctx context.Context, project *Project) (result CheckResult) {
 	for _, o := range outs {
 		if o.needsSecrets {
 			add("warning", project.ConfigPath, fmt.Errorf("%w, so it does not compare the required secret names. `fam plan` compares them", errCommandOffline))
+		}
+		for _, message := range o.warns {
+			add("warning", project.ConfigPath, errors.New(message))
 		}
 		for _, err := range o.errs {
 			add("error", project.ConfigPath, err)

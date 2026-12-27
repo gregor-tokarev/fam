@@ -120,6 +120,7 @@ func buildSections(ctx context.Context, env *Env, spec *config.Spec, staticOnly 
 		return nil, nil, err
 	}
 	out = append(out, in)
+	env.setLayouts(out)
 	for _, a := range spec.Agents {
 		verify = append(verify, agentVerify(a.Name, skillNames)...)
 	}

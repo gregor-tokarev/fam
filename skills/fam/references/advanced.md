@@ -46,7 +46,7 @@ Both `instructions/AGENTS.md` and `instructions/CLAUDE.md` use Go `text/template
 ## Adoption Conflicts and Agent Paths
 
 FAM halts before writing on conflicts:
-- **Unmanaged skill** (`~/.agents/skills/<n>` without `.fam-managed`): move/delete via SSH or rename skill.
+- **Unmanaged skill** (`~/.agents/skills/<n>` without `.fam-managed`, files not the same as the config; the same files are taken over): move/delete via SSH or rename skill.
 - **Legacy `skills/`**: FAM no longer auto-copies `skills/`. Use `new fam.AgentSkill { source = "../skills/<n>" }` in a bundle or `state = "absent"`.
 - **Antigravity `~/.gemini/config/skills` dir**: FAM symlinks it to `~/.agents/skills`. Move needed skills into a bundle and remove the real dir via SSH.
 - **Unmanaged `GitHubRelease` binary**: `~/.local/bin/<bin>` without `~/.local/state/fam/releases/<bin>.json`. Delete binary.

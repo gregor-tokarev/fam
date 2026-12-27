@@ -403,6 +403,9 @@ import os, sys, tempfile
 dst, target, mode = sys.argv[1], sys.argv[2], sys.argv[3]
 d = os.path.dirname(dst) or "."
 os.makedirs(d, exist_ok=True)
+t = os.path.dirname(target)
+if os.path.basename(dst) == os.path.basename(target) and os.path.isdir(t) and os.path.samefile(d, t):
+    sys.exit(44)  # like replaces_itself
 if mode == "create":
     os.symlink(target, dst)
 else:
@@ -849,6 +852,12 @@ def do_write(req, rid=None, cancel_evt=None):
     return {"duration_ms": int((time.monotonic() - t0) * 1000)}
 
 
+def replaces_itself(p, target):
+    # The folder of one path is a link to the folder of the other. Go then reports the conflict.
+    d, t = os.path.dirname(p), os.path.dirname(target)
+    return os.path.basename(p) == os.path.basename(target) and os.path.isdir(t) and os.path.samefile(d, t)
+
+
 def do_symlink(req, rid=None, cancel_evt=None):
     p = req["path"]
     target = req["target"]
@@ -886,13 +895,15 @@ def do_symlink(req, rid=None, cancel_evt=None):
         if timed_out:
             return {"err": f"link {p}: timed out", "duration_ms": int((time.monotonic() - t0) * 1000)}
         if code != 0:
-            if want_missing and b"FileExistsError" in err:
+            if code == 44 or want_missing and b"FileExistsError" in err:
                 return {"stale": True, "duration_ms": int((time.monotonic() - t0) * 1000)}
             return {"err": sudo_hint(f"link {p}: exit code {code}: {err.decode('utf-8', 'replace').strip()}", True), "duration_ms": int((time.monotonic() - t0) * 1000)}
     else:
         try:
             d = os.path.dirname(p) or "."
             os.makedirs(d, exist_ok=True)
+            if replaces_itself(p, target):
+                return {"stale": True, "duration_ms": int((time.monotonic() - t0) * 1000)}
             if want_missing:
                 # Direct os.symlink guarantees EEXIST if a concurrent file/FIFO appears.
                 os.symlink(target, p)

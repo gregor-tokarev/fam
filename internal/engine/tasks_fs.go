@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
+	"path"
 	"strconv"
 	"strings"
 
@@ -39,7 +41,9 @@ type FileTask struct {
 	Label string
 	// Secret hides the content from output.
 	Secret bool
-	units  []Unit
+	// CheckParent makes a parent that is not a folder a conflict in the plan.
+	CheckParent bool
+	units       []Unit
 	// wrote is true when the last check that found a difference found another content.
 	wrote bool
 	// wantSHA is the content that a removal with orphan expects.
@@ -92,6 +96,11 @@ func (t *FileTask) Check(ctx context.Context, env *Env) (Check, error) {
 	}
 	switch {
 	case !fi.Exists:
+		if t.CheckParent {
+			if err := env.layoutProblem(ctx, t); err != nil {
+				return Check{}, err
+			}
+		}
 		t.wrote = true
 		return Check{
 			Status: Change,
@@ -174,6 +183,12 @@ func (t *SymlinkTask) Check(ctx context.Context, env *Env) (Check, error) {
 			return Check{}, fmt.Errorf("%s is a %s, not a link. FAM does not remove it", p, fi.Type)
 		}
 	}
+	if fi.Type == "link" && fi.Target == target {
+		return Check{Status: Satisfied}, nil
+	}
+	if err := env.layoutProblem(ctx, t); err != nil {
+		return Check{}, sudoHint(err, t.sudo, "symlink")
+	}
 	switch {
 	case !fi.Exists:
 		return Check{
@@ -186,8 +201,6 @@ func (t *SymlinkTask) Check(ctx context.Context, env *Env) (Check, error) {
 				SudoKind:   "symlink",
 			},
 		}, nil
-	case fi.Type == "link" && fi.Target == target:
-		return Check{Status: Satisfied}, nil
 	case fi.Type == "link":
 		oldTarget := fi.Target
 		return Check{
@@ -215,17 +228,33 @@ func (t *SymlinkTask) Apply(ctx context.Context, env *Env) (string, error) {
 		_, err := env.ShOK(ctx, fmt.Sprintf("[ -L %[1]s ] && rm -f -- %[1]s || true", qp), t.sudo, "remove link "+p)
 		return "removed", sudoHint(err, t.sudo, "symlink")
 	}
+	// The link must not replace its own target. The script looks at the moment of the write.
+	guard := ""
+	if path.Base(p) == path.Base(target) {
+		guard = fmt.Sprintf("if [ %s -ef %s ]; then exit %d; fi", transport.Quote(path.Dir(p)), transport.Quote(path.Dir(target)), sameFolderCode)
+	}
 	script := fmt.Sprintf(`set -e
 p=%[1]s
 mkdir -p -- "$(dirname -- "$p")"
+%[5]s
 if [ -f "$p" ] && [ ! -L "$p" ]; then
-  if [ %[3]s = yes ]; then cp -p -- "$p" "$p.fam-backup-$(date +%%Y%%m%%d%%H%%M%%S)"; else echo "$p is a file" >&2; exit 1; fi
+  if [ %[3]s = yes ]; then %[4]s; cp -p -- "$p" "$b"; else echo "$p is a file" >&2; exit 1; fi
 fi
 if [ -L "$p" ] || [ -f "$p" ]; then rm -f -- "$p"; fi
-ln -s -- %[2]s "$p"`, qp, transport.Quote(target), yesNo(t.Backup))
+ln -s -- %[2]s "$p"`, qp, transport.Quote(target), yesNo(t.Backup), backupName, guard)
 	_, err := env.ShOK(ctx, script, t.sudo, "link "+p)
+	var ee *ExitError
+	if errors.As(err, &ee) && ee.Code == sameFolderCode {
+		return "", sameFolderConflict(p, target)
+	}
 	return "linked", sudoHint(err, t.sudo, "symlink")
 }
+
+// sameFolderCode is the exit code of the link script when the link would replace its own target.
+const sameFolderCode = 44
+
+// backupName sets b to a new name for a copy of $p. It never names an existing copy.
+const backupName = `b="$p.fam-backup-$(date +%Y%m%d%H%M%S)"; while [ -e "$b" ] || [ -L "$b" ]; do b="$b-1"; done`
 
 func yesNo(b bool) string {
 	if b {

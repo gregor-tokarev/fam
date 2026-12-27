@@ -374,13 +374,13 @@ func environmentSection(env *Env, spec *config.Spec, secretList []secrets.Secret
 	}
 	if spec.Secrets != nil {
 		names := secrets.Names(secretList)
-		sec.Tasks = append(sec.Tasks, &FileTask{base: g, Path: "~/" + secretsFile, Content: secrets.Render(secretList), Mode: 0o600, Secret: true,
+		sec.Tasks = append(sec.Tasks, &FileTask{base: g, Path: "~/" + secretsFile, Content: secrets.Render(secretList), Mode: 0o600, Secret: true, CheckParent: true,
 			Label: fmt.Sprintf("~/%s (%d secrets: %s)", secretsFile, len(names), strings.Join(names, ", "))})
 	} else {
 		sec.Tasks = append(sec.Tasks, &OwnedRemoveTask{base: g, Path: "~/" + secretsFile, Header: secrets.Header, Label: "~/" + secretsFile + " (no secrets in the config)"})
 	}
 	sec.Tasks = append(sec.Tasks,
-		&FileTask{base: g, Path: "~/" + envFile, Content: envScript(spec), Mode: 0o644},
+		&FileTask{base: g, Path: "~/" + envFile, Content: envScript(spec), Mode: 0o644, CheckParent: true},
 		// ~/.bashrc is the first peer: only the start of the file works for it.
 		&BlockTask{base: g, Path: "~/.zshenv", Block: loaderBlock(), Peers: []string{"~/.bashrc"}},
 		&BlockTask{base: g, Path: "~/.bashrc", Block: loaderBlock(), Top: true},
@@ -491,6 +491,9 @@ func (t *ManagedFileTask) Check(ctx context.Context, env *Env) (Check, error) {
 		return Check{}, err
 	}
 	if !fi.Exists {
+		if err := env.layoutProblem(ctx, t); err != nil {
+			return Check{}, err
+		}
 		return Check{
 			Status: Change,
 			Detail: "create",
@@ -536,7 +539,7 @@ func (t *ManagedFileTask) Apply(ctx context.Context, env *Env) (string, error) {
 	}
 	detail := "written"
 	if exists && !writtenByFAM(cur) {
-		r, err := env.ShOK(ctx, fmt.Sprintf(`b=%[1]s.fam-backup-$(date +%%Y%%m%%d%%H%%M%%S); cp -p -- %[1]s "$b" && echo "$b"`, transport.Quote(p)), false, "save a copy of "+p)
+		r, err := env.ShOK(ctx, fmt.Sprintf(`p=%s; %s; cp -p -- "$p" "$b" && echo "$b"`, transport.Quote(p), backupName), false, "save a copy of "+p)
 		if err != nil {
 			return "", err
 		}
@@ -603,9 +606,17 @@ func instructionsSection(env *Env, spec *config.Spec) (Section, error) {
 	return Section{Name: "instructions", Tasks: []Task{
 		&ManagedFileTask{base: g, Path: "~/.agents/AGENTS.md", Content: managedContent([]byte(agentsBody))},
 		&ManagedFileTask{base: g, Path: "~/.agents/CLAUDE.md", Content: managedContent([]byte(claudeBody))},
-		&SymlinkTask{base: g, Path: "~/.codex/AGENTS.md", Target: "~/.agents/AGENTS.md", Backup: true},
-		&SymlinkTask{base: g, Path: "~/.claude/CLAUDE.md", Target: "~/.agents/CLAUDE.md", Backup: true},
+		codexInstructions(g),
+		claudeInstructions(g),
 	}}, nil
+}
+
+func codexInstructions(g base) *SymlinkTask {
+	return &SymlinkTask{base: g, Path: "~/.codex/AGENTS.md", Target: "~/.agents/AGENTS.md", Backup: true}
+}
+
+func claudeInstructions(g base) *SymlinkTask {
+	return &SymlinkTask{base: g, Path: "~/.claude/CLAUDE.md", Target: "~/.agents/CLAUDE.md", Backup: true}
 }
 
 // samePath reports whether the cockpit path p (with `~/`) is target, also through links.

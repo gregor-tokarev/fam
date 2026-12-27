@@ -585,9 +585,16 @@ func checkAll(ctx context.Context, env *Env, ts []Task, rp *running) (out []chec
 	prevCache := env.mgrCache
 	env.mgrCache = newManagerCache(ts)
 	defer func() { env.mgrCache = prevCache }()
+	var wg sync.WaitGroup
+	if env.T.Kind() == "ssh" && !env.changed.Load() {
+		// Do not wait for the first task that needs the answers: that is one more network wait.
+		for _, l := range env.layouts {
+			wg.Add(1)
+			go func() { defer wg.Done(); l.run(ctx, env) }()
+		}
+	}
 	var mu sync.Mutex
 	var stop atomic.Bool
-	var wg sync.WaitGroup
 	sem := make(chan struct{}, maxCheckConcurrency(env.T))
 	for i, t := range ts {
 		sem <- struct{}{}
@@ -1019,6 +1026,10 @@ func applyTask(ctx context.Context, env *Env, t Task, pre *checked) (st Status, 
 	}
 	env.markChanging(ctx)
 	detail, err = t.Apply(ctx, env)
+	var ce *CheckError
+	if errors.As(err, &ce) && ce.Conflict {
+		return Conflict, "", err, touchNone // Apply stopped before it wrote anything.
+	}
 	if err != nil {
 		return Failed, c.Detail, err, touchApply
 	}
