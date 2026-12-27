@@ -17,6 +17,7 @@ import (
 	"github.com/gregor-tokarev/fam/internal/project"
 	"github.com/gregor-tokarev/fam/internal/schema"
 	"github.com/gregor-tokarev/fam/internal/stdlib"
+	"github.com/gregor-tokarev/fam/internal/transport"
 	"github.com/gregor-tokarev/fam/internal/version"
 )
 
@@ -101,11 +102,30 @@ func (o *Options) resolve() error {
 
 func newCmd(opts *Options) *cobra.Command {
 	return &cobra.Command{
-		Use:   "new",
-		Short: "Create the project tree",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
+		Use:   "new [dir]",
+		Short: "Create the project tree in a folder (default: the current folder)",
+		Example: `  fam new            # in the current folder
+  fam new my-fleet   # in my-fleet, created when missing`,
+		Args: cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			dir := opts.Base
+			if len(args) > 0 {
+				dir = args[0]
+				if !cmd.Flags().Changed("base") {
+					opts.Base = dir
+				}
+			}
+			base := opts.Base
 			if err := opts.resolve(); err != nil {
+				return err
+			}
+			if abs, err := filepath.Abs(dir); err != nil {
+				return err
+			} else if abs != opts.Base {
+				return fmt.Errorf("the folder %s and --base %s are different. Use only one of them", dir, base)
+			}
+			cwd, err := os.Getwd()
+			if err != nil {
 				return err
 			}
 			written, err := project.New(project.NewOptions{Base: opts.Base})
@@ -117,7 +137,11 @@ func newCmd(opts *Options) *cobra.Command {
 			for _, w := range written {
 				fmt.Fprintf(out, "  %s\n", w)
 			}
-			fmt.Fprintln(out, "Next: add machines to machines.pkl, then run `fam plan`.")
+			cd := ""
+			if opts.Base != cwd {
+				cd = "cd " + transport.Quote(dir) + ", "
+			}
+			fmt.Fprintf(out, "Next: %sadd machines to machines.pkl, then run `fam plan`.\n", cd)
 			return nil
 		},
 	}
