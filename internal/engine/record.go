@@ -925,7 +925,7 @@ func (l *applyLoop) entries(t Task, done bool, now []recordedTask) []recordedTas
 	first, st := l.first[t].c.Status, l.status(t)
 	wrote := done && l.applied[t] // Apply ran and succeeded in this run.
 	had := l.owned(r.key(l.env), now)
-	absent := done && first != Satisfied && (st == Skipped || st == Failed) // Probably not there.
+	absent := done && first != Satisfied && (st == Skipped || st == Failed || st == Conflict) // Probably not there.
 	switch x := t.(type) {
 	case *SkillTask, *GitHubReleaseTask:
 		if absent && st == Skipped && len(had) == 0 {
@@ -999,7 +999,7 @@ func (l *applyLoop) entries(t Task, done bool, now []recordedTask) []recordedTas
 			return []recordedTask{h}
 		}
 	}
-	if absent && (st == Skipped || r.Kind == "file" || r.Kind == "symlink") {
+	if absent && (st == Skipped || r.Kind == "file" || r.Kind == "symlink") { // Also a link that Apply refused.
 		return nil
 	}
 	if r.Stays == "" {

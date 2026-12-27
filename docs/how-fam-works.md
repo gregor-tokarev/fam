@@ -31,7 +31,7 @@ The report also names what the first apply does to things that you made: the ins
 
 FAM creates each file of the project only when no file has its name. When another program creates one during the import, FAM keeps that file and stops.
 
-When another FAM project already manages the machine, keep using that project. The import leaves out the skills with a `.fam-managed` marker, and the report warns that an apply of the new project would remove them.
+When another FAM project already manages the machine, keep using that project. Do not apply the new project there, unless you want it to replace the other one: the first apply removes what FAM installed for the bundles of the other project (see [Deleted bundles](#deleted-bundles)). The report names these bundles from the record of the machine. The import leaves out the skills with a `.fam-managed` marker, and the report names those that the apply would remove. When the record is damaged, the report says so, and the import goes on.
 
 ### Find standard bundles
 

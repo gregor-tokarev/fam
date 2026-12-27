@@ -21,6 +21,7 @@ import (
 
 	"github.com/gregor-tokarev/fam/internal/config"
 	"github.com/gregor-tokarev/fam/internal/facts"
+	"github.com/gregor-tokarev/fam/internal/output"
 	"github.com/gregor-tokarev/fam/internal/pklgen/bundle"
 	pklmanager "github.com/gregor-tokarev/fam/internal/pklgen/tasks/manager"
 	"github.com/gregor-tokarev/fam/internal/secrets"
@@ -50,8 +51,12 @@ type ImportBundle struct {
 	// Call is the Pkl expression, for example `std.git.github()`.
 	Call    string   `json:"call"`
 	Secrets []string `json:"secrets,omitempty"`
+	name    string
 	skills  []string
 }
+
+// ImportSkillsBundle is the name of the bundle with the imported skills.
+const ImportSkillsBundle = "my-skills"
 
 // ImportCandidate is a standard bundle that can match the machine.
 type ImportCandidate struct {
@@ -67,8 +72,15 @@ type ImportGap struct {
 
 // ImportManaged is what another FAM project manages. Skills holds the managed skills that the new
 // project does not list: an apply of the new project removes them.
+//
+// Bundles holds the bundles in the record of the machine that the new project does not list: an
+// apply removes what FAM installed for them. Left holds those with nothing that FAM can remove, and
+// Shared the recorded bundles that the new project lists.
 type ImportManaged struct {
 	Found   bool     `json:"found"`
+	Bundles []string `json:"bundles,omitempty"`
+	Left    []string `json:"leftBundles,omitempty"`
+	Shared  []string `json:"sharedBundles,omitempty"`
 	Skills  []string `json:"skills,omitempty"`
 	Secrets bool     `json:"secrets,omitempty"`
 }
@@ -147,7 +159,7 @@ func ScanMachine(ctx context.Context, std func(context.Context, facts.Facts) ([]
 	im.skills(ctx)
 	im.instructions(ctx)
 	im.effects(ctx)
-	im.managed()
+	im.managed(ctx)
 	return im.out, ctx.Err()
 }
 
@@ -322,7 +334,7 @@ func (im *importer) bundle(ctx context.Context, u config.BundleUse, call string)
 	if why != "" {
 		return nil, fmt.Sprintf("`%s` is on this machine, but not as this bundle sets it up (%s)", path.Base(binaries[0]), why), nil
 	}
-	b := &ImportBundle{Call: call, Secrets: append([]string{}, u.Bundle.RequiredSecrets...)}
+	b := &ImportBundle{Call: call, name: u.Bundle.Name, Secrets: append([]string{}, u.Bundle.RequiredSecrets...)}
 	sec, err := bundleSection(ctx, u, im.env.Facts, false)
 	if err != nil {
 		return nil, "", err
@@ -970,8 +982,9 @@ func templateText(text string) string {
 }
 
 // managed finds what another FAM project manages on this machine.
-func (im *importer) managed() {
+func (im *importer) managed(ctx context.Context) {
 	m := &im.out.Managed
+	im.record(ctx)
 	// Read only the first line: the next lines hold the secret values.
 	head, err := readRegular(im.env.Home(secretsFile), int64(len(secrets.Header)))
 	m.Secrets = string(head) == secrets.Header
@@ -985,6 +998,49 @@ func (im *importer) managed() {
 		im.gap("~/"+secretsFile, "FAM did not write this file, and the import does not read its values. Apply keeps it, and new shells load it. The plan stops when its lines are not NAME=value")
 	}
 	m.Found = m.Found || m.Secrets || len(m.Skills) > 0 || im.famEnv()
+}
+
+// record reads the record of the bundles that FAM installed on this machine.
+func (im *importer) record(ctx context.Context) {
+	m, name := &im.out.Managed, "~/"+bundlesRecord
+	rec, err := readRecord(ctx, im.env)()
+	if err != nil {
+		// Something is there, so FAM was probably here before.
+		m.Found = true
+		im.gap(name, "%s. The plan and the apply stop until you fix or remove it. Fix this before the first apply", strings.TrimPrefix(reason(err), name+" "))
+		return
+	}
+	if !rec.exists {
+		return
+	}
+	m.Found = true
+	mr := &machineRun{record: rec, res: &output.MachineResult{}}
+	mr.warnDamaged()
+	for _, w := range mr.res.Warnings {
+		if secretValue().MatchString(w) {
+			w = "it has damaged entries. FAM keeps them and removes nothing for them"
+		}
+		im.gap(name, "%s", w)
+	}
+	listed := map[string]bool{ImportSkillsBundle: len(im.out.Skills) > 0}
+	for _, b := range im.out.Bundles {
+		listed[b.name] = true
+	}
+	for _, b := range rec.bundles {
+		shown := printable(b.Name)
+		if secretValue().MatchString(b.Name) {
+			shown = "a bundle with a name that looks like a secret"
+		}
+		removable := func(r recordedTask) bool { return r.Stays == "" && r.known() }
+		switch {
+		case listed[b.Name]:
+			m.Shared = append(m.Shared, shown)
+		case slices.ContainsFunc(b.Tasks, removable):
+			m.Bundles = append(m.Bundles, shown)
+		default:
+			m.Left = append(m.Left, shown)
+		}
+	}
 }
 
 // famEnv reports whether FAM wrote ~/.config/fam/env.sh. It has the first line of the secrets file.

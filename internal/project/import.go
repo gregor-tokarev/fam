@@ -138,7 +138,7 @@ func importConfig(im *engine.Import) string {
 func importSkills(im *engine.Import) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "// The skills that `fam import` copied from %s.\n", im.Machine)
-	b.WriteString("amends \"@fam/Bundle.pkl\"\nimport \"@fam/tasks.pkl\" as fam\n\nname = \"my-skills\"\n\ntasks {\n")
+	b.WriteString("amends \"@fam/Bundle.pkl\"\nimport \"@fam/tasks.pkl\" as fam\n\nname = \"" + engine.ImportSkillsBundle + "\"\n\ntasks {\n")
 	for _, s := range im.Skills {
 		// A folder with the name "skill" would get the name of the bundle.
 		name := ""

@@ -137,14 +137,25 @@ func writeImport(w io.Writer, r importReport) {
 		}
 	}
 	if m := r.Managed; m.Found {
-		fmt.Fprintln(w, "\nWarning: another FAM project already manages this machine. Keep using that project:")
-		fmt.Fprintln(w, "  An apply of the new project replaces what the other project set up.")
+		fmt.Fprintln(w, "\nWarning: another FAM project already manages this machine. Keep using that project.")
+		fmt.Fprintln(w, "Do not apply the new project here, unless you want it to replace the other one. The first `fam apply`:")
+		if len(m.Bundles) > 0 {
+			fmt.Fprintf(w, "  removes what FAM installed for these bundles of the other project (files, links, settings, packages, services): %s\n", joinNames(m.Bundles))
+		}
+		if len(m.Left) > 0 {
+			fmt.Fprintf(w, "  leaves what is on the machine for these bundles, because FAM cannot tell that it made it: %s\n", joinNames(m.Left))
+		}
+		if len(m.Shared) > 0 {
+			fmt.Fprintf(w, "  takes over these bundles, because the new project also has them: %s\n", joinNames(m.Shared))
+		}
 		if len(m.Skills) > 0 {
-			fmt.Fprintf(w, "  An apply of the new project removes these skills: %s\n", joinNames(m.Skills))
+			fmt.Fprintf(w, "  removes these skills of the other project: %s\n", joinNames(m.Skills))
 		}
 		if m.Secrets {
-			fmt.Fprintln(w, "  An apply of the new project without `secrets` removes ~/.config/fam/secrets.env.")
+			fmt.Fprintln(w, "  removes ~/.config/fam/secrets.env, because the new project has no `secrets`")
 		}
+		fmt.Fprintln(w, "  replaces the variables and the instructions of the other project")
+		fmt.Fprintln(w, "`fam plan` shows each removal and changes nothing.")
 	}
 	fmt.Fprintln(w, "\nLook at the files before you publish or share this project: FAM finds only common forms of secrets.")
 	cd := ""
