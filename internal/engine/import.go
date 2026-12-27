@@ -401,8 +401,17 @@ var secretFile = regexp.MustCompile(`(?i)^(\.env(\..+)?|\.netrc|\.npmrc|\.pypirc
 // secretValue matches the common forms of tokens and private keys.
 var secretValue = regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|glpat-[A-Za-z0-9_-]{20,}|xox[abeprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|npm_[A-Za-z0-9]{36})`)
 
-// secretText matches a value behind a secret name, a password in a URL, and an authorization header.
-var secretText = regexp.MustCompile(`(?i)(?:(?:token|secret|passw(?:or)?d|api_?key|access_?key|private_?key|credentials?)["']?[ \t]*[:=][ \t]*["']?|\b(?:bearer|basic)[ \t]+)([A-Za-z0-9+/_.~=-]{8,})|[a-z][a-z0-9+.-]*://[^\s/:@]*:([^\s/@]+)@`)
+// secretText matches forms that always hold a secret: an authorization header, a quoted value or a
+// whole NAME=value line with a secret name, and a password in a URL.
+var secretText = regexp.MustCompile(`(?im)authorization["']?[ \t]*[:=][ \t]*["']?(?:bearer|basic|token)[ \t]+([^\s"']{8,})` +
+	`|` + secretName + `["']?[ \t]*[:=][ \t]*["']([^\s"']{8,})["']` +
+	`|^[ \t]*(?:export[ \t]+)?[A-Z0-9_]*` + secretName + `=([^\s"'()]{8,})[ \t]*$` +
+	`|[a-z][a-z0-9+.-]*://[^\s/:@]*:([^\s/@]+)@`)
+
+// secretWord matches forms that are also normal text or code. They count only with a digit.
+var secretWord = regexp.MustCompile(`(?i)(?:` + secretName + `[ \t]*[:=][ \t]*|\b(?:bearer|basic)[ \t]+)([A-Za-z0-9+/_.~=-]{8,})`)
+
+const secretName = `(?:token|secret|passw(?:or)?d|api_?key|access_?key|private_?key|credentials?)`
 
 // placeholder matches the example values of documentation.
 var placeholder = regexp.MustCompile(`(?i)^(\$.*|<.*|\{.*|x+|\*+|\.+|pass(word)?|secret|token|.*(your|example|placeholder|changeme).*)$`)
@@ -414,7 +423,12 @@ func hasSecret(data []byte) bool {
 		return true
 	}
 	for _, m := range secretText.FindAllSubmatch(data, -1) {
-		if v := bytes.Join(m[1:], nil); !placeholder.Match(v) && (len(m[2]) > 0 || bytes.ContainsAny(v, "0123456789")) {
+		if !placeholder.Match(bytes.Join(m[1:], nil)) {
+			return true
+		}
+	}
+	for _, m := range secretWord.FindAllSubmatch(data, -1) {
+		if !placeholder.Match(m[1]) && bytes.ContainsAny(m[1], "0123456789") {
 			return true
 		}
 	}
