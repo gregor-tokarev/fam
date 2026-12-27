@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"path"
 	"strings"
 
@@ -48,6 +49,12 @@ type applyLoop struct {
 	chained    map[Task]chained
 	chainTried map[Task]bool
 
+	// Updates (see updates.go): the results of updates that ran in a group, and of the verify
+	// scripts that ran after them. verified is nil when a task or a shell block needed a change
+	// after the updates, or when an update failed.
+	updated  map[Task]updated
+	verified map[int][2]shellRun
+
 	// Per-section state, reset at the start of each section.
 	units           []Unit
 	failedInSection bool
@@ -65,9 +72,10 @@ func newApplyLoop(mr *machineRun, pre map[Task]checked) *applyLoop {
 		pre:                pre,
 		index:              map[Task]int{},
 		batchedDone:        map[*PackageTask]batchPkgResult{},
-		first:              pre,
+		first:              maps.Clone(pre),
 		chained:            map[Task]chained{},
 		chainTried:         map[Task]bool{},
+		updated:            map[Task]updated{},
 	}
 	for t, res := range pre {
 		l.satisfied[t] = res.err == nil && res.c.Status == Satisfied
@@ -107,7 +115,9 @@ func (l *applyLoop) run(ctx context.Context, preVerify map[int][2]shellRun) {
 	if l.mutated {
 		preVerify = nil
 	}
-	if !l.stopped && l.mutated {
+	if l.verified != nil {
+		preVerify = l.verified
+	} else if !l.stopped && l.mutated {
 		l.mr.p.Stage("checking the shell blocks")
 		l.stopped = restoreBlocks(ctx, l.env, l.mr, l.index)
 		if l.r.Status == "error" {
@@ -143,6 +153,12 @@ func (l *applyLoop) runSection(ctx context.Context, s Section) {
 
 	for ti := 0; ti < len(s.Tasks); ti++ {
 		t := s.Tasks[ti]
+		if u, ok := l.updated[t]; ok && l.stopped {
+			// Its update ran at the same time as the task that failed.
+			l.r.Tasks = append(l.r.Tasks, taskResult(t, u.st, u.detail, u.err))
+			l.r.Counts.Add(string(u.st))
+			continue
+		}
 		if l.stopped {
 			l.r.Tasks = append(l.r.Tasks, taskResult(t, Skipped, "an earlier task failed", nil))
 			l.r.Counts.Add(string(Skipped))
@@ -156,7 +172,16 @@ func (l *applyLoop) runSection(ctx context.Context, s Section) {
 				continue
 			}
 		}
-		if _, ok := l.chained[t]; !ok && (l.preChecked(t) == nil || hasPendingUpdate(t)) {
+		if _, ok := l.updated[t]; !ok && l.satisfied[t] && hasPendingUpdate(t) {
+			l.runUpdates(ctx, t, s.RestartUnits && len(l.units) > 0)
+		}
+		if u, ok := l.updated[t]; ok {
+			delete(l.updated, t)
+			l.step++
+			l.afterChange(s.Name, t, u.st, u.detail, u.err, touchNone)
+			continue
+		}
+		if _, ok := l.chained[t]; !ok && l.preChecked(t) == nil {
 			if pt, isPkg := t.(*PackageTask); !isPkg || l.batchedDone[pt].detail == "" {
 				l.runChain(ctx, t)
 			}
@@ -228,17 +253,17 @@ func (l *applyLoop) refreshFrom(ctx context.Context, t Task, step int, inSection
 	}
 	var seg []Task
 	for _, x := range l.order[l.pos[t]:end] {
+		if _, ok := l.updated[x]; ok {
+			continue
+		}
 		if !l.satisfied[x] {
 			break
 		}
 		seg = append(seg, x)
-		if hasPendingUpdate(x) {
-			break
-		}
 	}
 	rp := newRunning(l.mr.p)
 	rp.index = step
-	results, _ := checkAll(ctx, l.env, seg, rp, true)
+	results, _ := checkAll(ctx, l.env, seg, rp)
 	l.pre = make(map[Task]checked, len(seg))
 	for i, x := range seg {
 		if results[i].ran {
@@ -286,7 +311,7 @@ func (l *applyLoop) checkFSBatch(ctx context.Context, s Section, ti int) {
 	}
 	rp := newRunning(l.mr.p)
 	rp.index = l.step + 1
-	results, _ := checkAll(ctx, l.env, seg, rp, false)
+	results, _ := checkAll(ctx, l.env, seg, rp)
 	l.pre = make(map[Task]checked, len(seg))
 	for i, x := range seg {
 		if results[i].ran {
@@ -324,6 +349,9 @@ func (l *applyLoop) flushEnv(ctx context.Context) bool {
 // or primitive batch). It records results, invalidates stale check caches, updates apt index
 // tracking, flags shell-env refreshes, and queues service restarts.
 func (l *applyLoop) afterChange(sectionName string, t Task, st Status, detail string, err error, tc touch) {
+	if tc != touchNone {
+		l.verified = nil
+	}
 	switch tc {
 	case touchApply:
 		l.mutated = true
@@ -554,6 +582,7 @@ func (l *applyLoop) restartSectionUnits(ctx context.Context) {
 		l.mr.p.Stage("restarting " + u.Name)
 		l.mutated = true
 		l.pre, l.refresh, l.fresh = nil, true, false
+		l.verified = nil
 		rr := output.RestartResult{Unit: u.Name, Scope: u.Scope, Status: "restarted"}
 		if err := restartUnit(ctx, l.env, u); err != nil {
 			rr.Status = "failed"

@@ -6,7 +6,6 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -41,6 +40,11 @@ type ConnTracker interface {
 	// the change until the next Reconnect.
 	MarkChanged(ctx context.Context)
 }
+
+// shellTerm is the terminal type of an interactive verify shell, as on the cockpit. Nothing answers
+// on the terminal of FAM: with another type, some programs (for example gh) ask it for its colors
+// and wait 5 seconds for the answer.
+const shellTerm = "dumb"
 
 // loginCommand is the command that sshd gives to the login shell for a LoginShell script.
 func loginCommand(script string, interactive bool) string {
@@ -136,7 +140,7 @@ func (s *SSH) RunLoginShells(ctx context.Context, checks []LoginCheck, onResult 
 	if len(items) == 0 {
 		return nil
 	}
-	err := w.CallStream(ctx, WireReq{Op: "login_shells", Items: items, Term: os.Getenv("TERM")}, func(resp WireResp) {
+	err := w.CallStream(ctx, WireReq{Op: "login_shells", Items: items, Term: shellTerm}, func(resp WireResp) {
 		key, shell, _ := strings.Cut(resp.SpecKey, ":")
 		i, aerr := strconv.Atoi(key)
 		if aerr != nil || i < 0 || i >= len(checks) || resp.SpecResp == nil {

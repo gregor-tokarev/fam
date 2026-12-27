@@ -22,8 +22,8 @@ import (
 // sequencer is a task whose commands can run in a chain.
 type sequencer interface {
 	// sequence returns the commands that applyTask runs for this task when all goes well, in
-	// order, or nil when the task cannot tell. satisfied is the result of the first check.
-	sequence(env *Env, satisfied bool) []transport.SeqStep
+	// order, or nil when the task cannot tell. The first check found a change.
+	sequence(env *Env) []transport.SeqStep
 }
 
 func seqExec(sudo bool, fullScript string, timeoutMS int64) transport.SeqStep {
@@ -69,6 +69,9 @@ func (l *applyLoop) buildChain(t Task) []chainOp {
 			}
 			end, restart = l.secEnd[x], false
 		}
+		if _, ok := l.updated[x]; ok {
+			continue // Its update already ran.
+		}
 		res, ok := l.first[x]
 		if !ok || res.err != nil || l.chainTried[x] {
 			break
@@ -100,12 +103,12 @@ func (l *applyLoop) buildChain(t Task) []chainOp {
 			paths[plan.TargetPath] = true
 			op.Want = plan.want()
 			co.kind, co.op, restart = chainPrim, op, true
-		case isSeq && (res.c.Status == Satisfied || res.c.Status == Change):
+		case isSeq && res.c.Status == Change:
 			// Packages of one manager install in one command (tryPackageBatch).
 			if len(collectPackageBatch(l.order, i, l.first, l.secEnd, l.sectionHasRestarts)) > 1 {
 				return ops
 			}
-			steps := sq.sequence(l.env, res.c.Status == Satisfied)
+			steps := sq.sequence(l.env)
 			if len(steps) == 0 {
 				return ops
 			}
@@ -233,10 +236,7 @@ func primError(plan *PrimPlan, pr transport.PrimResult) error {
 }
 
 // sequence implements sequencer: check, apply, check.
-func (t *ScriptTask) sequence(env *Env, satisfied bool) []transport.SeqStep {
-	if satisfied {
-		return nil
-	}
+func (t *ScriptTask) sequence(env *Env) []transport.SeqStep {
 	check, missing := seqExec(t.sudo, env.userScriptFull(t.CheckSh), scriptTimeout.Milliseconds()), 100
 	if t.CheckSh == "" {
 		check, missing = transport.SeqStep{Op: "stat", Path: env.Path(t.Creates), Sudo: t.sudo}, 3
@@ -250,7 +250,7 @@ func (t *ScriptTask) sequence(env *Env, satisfied bool) []transport.SeqStep {
 
 // sequence implements sequencer. A pinned version, a removal, and apt (its command depends on the
 // packages before it) run alone.
-func (t *PackageTask) sequence(env *Env, satisfied bool) []transport.SeqStep {
+func (t *PackageTask) sequence(env *Env) []transport.SeqStep {
 	if t.Absent || t.Pin != "" || t.Manager == "apt" {
 		return nil
 	}
@@ -272,12 +272,6 @@ func (t *PackageTask) sequence(env *Env, satisfied bool) []transport.SeqStep {
 		version = append(version, st)
 	}
 	var out []transport.SeqStep
-	if satisfied {
-		// Check, Before, Update, and the check in Update.
-		out = append(append(out, step(0)), version...)
-		out = append(append(out, run(t.UpdateSh)), version...)
-		return append(out, step(0))
-	}
 	first := step(3)
 	if !t.Updates() {
 		first.End = []int{0}

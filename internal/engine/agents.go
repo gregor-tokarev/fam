@@ -61,12 +61,17 @@ formula=$(printf '%%s\n' "$r" | sed -n 's|.*/Cellar/\([^/]*\)/.*|\1|p')
 case "$r" in
   */node_modules/*) m=npm ;;
   *) if [ -n "$cask" ]; then m=cask; elif [ -n "$formula" ]; then m=formula
+     elif case "$r" in "$HOME"/*) true ;; *) false ;; esac; then m=native # no OS package is in a home folder
      elif command -v apk >/dev/null 2>&1 && apk info --who-owns "$r" >/dev/null 2>&1; then m=apk
      elif command -v dpkg >/dev/null 2>&1 && dpkg -S "$r" >/dev/null 2>&1; then m=dpkg
      elif command -v rpm >/dev/null 2>&1 && rpm -qf "$r" >/dev/null 2>&1; then m=rpm
      else m=native; fi ;;
 esac`, bin)
 }
+
+// installMethodTools gives the program that updates an agent for each method of installMethod. A
+// native install updates itself.
+var installMethodTools = map[string]string{"npm": "npm", "cask": "brew", "formula": "brew", "apk": "apk", "dpkg": "dpkg", "rpm": "rpm"}
 
 var agentDefs = map[string]agentDef{
 	"claude": {
@@ -181,7 +186,11 @@ func agentsSection(env *Env, spec *config.Spec) (Section, error) {
 		if v != "" && def.noPin {
 			return sec, fmt.Errorf("agent %s: FAM cannot pin a version, because its installer gives only the latest version. Remove `version`", a.Name)
 		}
-		sec.Tasks = append(sec.Tasks, &PackageTask{base: g, Binary: def.binary, Install: def.install(v), UpdateSh: def.update(v), VersionCmd: def.versionCmd, Pin: v})
+		pt := &PackageTask{base: g, Binary: def.binary, Install: def.install(v), UpdateSh: def.update(v), VersionCmd: def.versionCmd, Pin: v}
+		if strings.HasPrefix(pt.UpdateSh, installMethod(def.binary)) {
+			pt.MethodSh = installMethod(def.binary) + "\nprintf '%s\\n' \"$m\""
+		}
+		sec.Tasks = append(sec.Tasks, pt)
 		settings := newOmap()
 		vals, err := fromPkl(a.Agent.Settings)
 		if err != nil {

@@ -308,7 +308,7 @@ func runMachine(ctx context.Context, opts Options, mr *machineRun, cockpitFacts 
 				if ss, sv, berr := buildSections(ctx, se, sp, false); berr == nil {
 					specSpec, specEnv, specSects, specVerify = sp, se, ss, sv
 					expectedSHA = cf.RawSHA256
-					specReqs = buildSpecChecks(se, ss)
+					specReqs = buildSpecChecks(se, ss, opts.Mode == ModeApply && opts.Update)
 				}
 			}
 		}
@@ -456,19 +456,13 @@ type checked struct {
 	// reads is what the check read on the machine. readsKnown is false when FAM cannot compare it.
 	reads      []transport.SpecReq
 	readsKnown bool
-	// before is the result of Updater.Before after a satisfied check, when hasBefore is true.
-	before    string
-	hasBefore bool
 }
 
 // checkAll runs the checks of tasks at the same time and returns the results in the order of
 // tasks. After a connection error it starts no new checks, and lets the running checks end:
 // a check can wait for a download that other machines share. FAM starts the checks in order, so
 // a check that did not start comes after a check with a connection error. connErr is the first
-// connection error. rp shows the progress; it can be nil. With before, an Updater with an
-// update command also runs its Before at the same time as its check. FAM keeps that value only
-// when the check is satisfied. The caller sets before only for tasks that an earlier check found
-// satisfied, so the program is installed, and Before only reads.
+// connection error. rp shows the progress; it can be nil.
 func maxCheckConcurrency(t transport.Transport) int {
 	if cp, ok := t.(transport.ConcurrencyProvider); ok {
 		if n := cp.MaxConcurrency(); n > 0 {
@@ -478,7 +472,7 @@ func maxCheckConcurrency(t transport.Transport) int {
 	return parallelCommands
 }
 
-func checkAll(ctx context.Context, env *Env, ts []Task, rp *running, before bool) (out []checked, connErr error) {
+func checkAll(ctx context.Context, env *Env, ts []Task, rp *running) (out []checked, connErr error) {
 	out = make([]checked, len(ts))
 	prevCache := env.mgrCache
 	env.mgrCache = newManagerCache(ts)
@@ -498,21 +492,8 @@ func checkAll(ctx context.Context, env *Env, ts []Task, rp *running, before bool
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
-			var b string
-			var berr error
-			var bwg sync.WaitGroup
-			u, isUpdater := t.(Updater)
-			withBefore := before && isUpdater && u.Updates()
-			if withBefore {
-				bwg.Add(1)
-				go func() {
-					defer bwg.Done()
-					b, berr = u.Before(ctx, env)
-				}()
-			}
 			var rec transport.ReadRecorder
 			c, err := check(transport.WithReadRecorder(ctx, &rec), env, t)
-			bwg.Wait()
 			// A detail can be a part of the full output of a script: keep only a copy of the
 			// detail, so that the output does not stay in memory.
 			c.Detail = strings.Clone(c.Detail)
@@ -524,11 +505,6 @@ func checkAll(ctx context.Context, env *Env, ts []Task, rp *running, before bool
 			}
 			res := checked{c: c, err: err, ran: true}
 			res.reads, res.readsKnown = rec.Reads()
-			// A lost connection in Before leaves hasBefore false: the update then reads the value
-			// itself, right before it runs.
-			if withBefore && err == nil && c.Status == Satisfied && berr == nil {
-				res.before, res.hasBefore = b, true
-			}
 			mu.Lock()
 			out[i] = res
 			if transport.IsConnError(err) {
@@ -630,7 +606,7 @@ func planMachine(ctx context.Context, mr *machineRun) {
 			ts = append(ts, s.Tasks...)
 		}
 	}
-	results, connErr := checkAll(ctx, mr.env, ts, newRunning(mr.p), false)
+	results, connErr := checkAll(ctx, mr.env, ts, newRunning(mr.p))
 	if err := resolveAllSkills(ctx, mr.sects); err != nil {
 		r.ErrorKind = "config"
 		setError(r, err)
@@ -690,20 +666,35 @@ func applyMachine(ctx context.Context, mr *machineRun) {
 		}
 	}
 	checks := make(map[Task]checked, len(all))
-	results, connErr := checkAll(ctx, env, ready, newRunning(mr.p), false)
+	results, connErr := checkAll(ctx, env, ready, newRunning(mr.p))
+	if mr.update {
+		readMethods(ctx, env, ready) // The answers came with the first connection.
+	}
 	satisfied := connErr == nil
 	for i, t := range ready {
 		checks[t] = results[i]
 		satisfied = satisfied && results[i].err == nil && results[i].c.Status == Satisfied
 	}
 	var early func() map[int][2]shellRun
+	// The updates also do not wait for GitHub, when the skills are on the machine: these skills can
+	// have no conflict. The loop checks them after the updates.
+	if len(waiting) > 0 && satisfied && mr.update && skillsManaged(ctx, env, waiting) {
+		l := newApplyLoop(mr, checks)
+		for _, t := range waiting {
+			l.satisfied[t] = true
+			l.first[t] = checked{c: Check{Status: Satisfied}, ran: true}
+		}
+		clearSpecCache(env)
+		l.run(ctx, nil)
+		return
+	}
 	if len(waiting) > 0 && connErr == nil {
 		if satisfied && !mr.update {
 			wait, stop := startVerify(ctx, mr, nil)
 			defer stop()
 			early = wait
 		}
-		results, connErr = checkAll(ctx, env, waiting, newRunning(mr.p), false)
+		results, connErr = checkAll(ctx, env, waiting, newRunning(mr.p))
 		for i, t := range waiting {
 			checks[t] = results[i]
 		}
@@ -803,7 +794,7 @@ func restoreBlocks(ctx context.Context, env *Env, mr *machineRun, index map[Task
 		}
 	}
 	// The checks of the blocks run at the same time. Most blocks are still in place.
-	results, connErr := checkAll(ctx, env, blocks, nil, false)
+	results, connErr := checkAll(ctx, env, blocks, nil)
 	if connErr != nil {
 		// Change no file after a connection error. Report the first block that lost it.
 		for k, t := range blocks {
@@ -880,14 +871,8 @@ func applyTask(ctx context.Context, env *Env, t Task, pre *checked) (st Status, 
 		if !ok {
 			return Unchanged, "", nil, touchNone
 		}
-		// The value before the update: from the refresh after the last update, else read now.
 		// A lost connection gives "", and the update then reports the connection error.
-		var before string
-		if pre != nil && pre.hasBefore {
-			before = pre.before
-		} else {
-			before, _ = u.Before(ctx, env)
-		}
+		before, _ := u.Before(ctx, env)
 		if u.Updates() {
 			env.markChanging(ctx)
 		}

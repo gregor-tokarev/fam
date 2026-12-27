@@ -113,6 +113,27 @@ Test setup: a Mac mini (12 CPUs, macOS 27), 28 verify scripts in 56 shells, of w
 
 FAM itself needs approximately 0.1 s of this time. The slowest verify script sets the rest, so a faster script makes the apply faster.
 
+## Updates at the same time
+
+`fam apply --update` ran one update after the other. Most updates find nothing new, but each one asks a server and waits for the answer.
+
+- **Updates run at the same time**, when they do not use the same tool (see [Updates](how-fam-works.md#updates)).
+- **One command for each package manager.** Seven Vite+ packages needed seven commands of 0.5 s to 0.9 s. One command for all of them needs 0.9 s.
+- **One check after all updates.** FAM checked all next tasks after each update. The verify scripts now start with this check.
+- **Updates do not wait for GitHub.** FAM asks for the latest release of the skills while the updates run, when the skills are already on the machine.
+- **apt makes its package cache one time.** `apt-get update` made it, and `apt-get install` made it again.
+- **Verify shells have the terminal type `dumb`,** as on the cockpit. With another type, `gh` 2.108 asks the terminal for its colors, and waits 5 s because nothing answers. This is also faster for `fam apply` and `fam verify`.
+
+Test setup: a real fleet project with 81 tasks, 17 packages and agents with an update, 4 skills from GitHub, and 42 verify shells. T3 Code and all secrets are left out. All programs already had the latest version. The Linux worker is a VM with 12 CPUs (Ubuntu 26.04). The macOS worker is a Mac mini (12 CPUs, macOS 27) with a separate home folder and Homebrew. Median of 2 to 4 runs of 0.23.7 and 2 to 8 runs of the new version. On Linux, a request to the npm registry replaced `bun upgrade` for both versions, because the test network had no more anonymous GitHub API requests.
+
+| Machine | 0.23.7 | Now | Change |
+|---|---:|---:|---:|
+| Linux worker, 60 ms round trip | 16.1 s | 3.1 s | -81 % |
+| macOS worker | 30.1 s | 4.1 s | -86 % |
+| macOS cockpit | 23.2 s | 3.9 s | -83 % |
+
+The slowest tool now sets the time: `apt-get update` on Linux, and `brew update` on macOS. When there is a new version, its download and its install add their own time, as before.
+
 ## Measure again
 
 Prerequisites:

@@ -29,7 +29,7 @@ func sshMachinesPkl(user string, aliases []string) string {
 
 // writeFleetFixture turns the project in dir into one with the shape of a real fleet: 8 bundles
 // with packages, scripts, files, skills, and verify scripts, and no reconnect script. The install
-// commands take no time, so the result is the time of FAM itself.
+// commands take no time, so the result of a row without updates is the time of FAM itself.
 func writeFleetFixture(dir string) error {
 	var imports strings.Builder
 	for i := 1; i <= 8; i++ {
@@ -79,7 +79,7 @@ tasks {
       printf '#!/bin/sh\necho "fleet-toolNN 1.0.0"\n' > "$HOME/.local/bin/fleet-toolNN"
       chmod 0755 "$HOME/.local/bin/fleet-toolNN"
       """#
-    update = "true"
+    update = "sleep 0.3" // A real update waits for a server, also when it finds nothing new.
     uninstall = #"rm -f "$HOME/.local/bin/fleet-toolNN""#
   }
   new fam.File {
