@@ -271,6 +271,8 @@ type SkillTask struct {
 	base
 	loader *asyncSkill
 	units  []Unit
+	// adopt is true when the last check found a folder of the user with the same content.
+	adopt bool
 }
 
 // Restarts implements Restarter.
@@ -358,6 +360,7 @@ func (t *SkillTask) specReqs(env *Env) []transport.SpecReq {
 
 // Check implements Task.
 func (t *SkillTask) Check(ctx context.Context, env *Env) (Check, error) {
+	t.adopt = false
 	d := t.dir(env)
 	var st transport.SkillState
 	if ops, ok := env.T.(transport.SkillOps); ok && ops.HasNativeSkillOps() {
@@ -395,7 +398,7 @@ func (t *SkillTask) Check(ctx context.Context, env *Env) (Check, error) {
 		return Check{}, err
 	}
 	if !st.Exists {
-		if err := env.parentProblem(ctx, d, false); err != nil {
+		if err := env.layoutProblem(ctx, t); err != nil {
 			return Check{}, err
 		}
 		return Check{
@@ -418,6 +421,7 @@ func (t *SkillTask) Check(ctx context.Context, env *Env) (Check, error) {
 			return Check{}, err
 		}
 		if same {
+			t.adopt = true
 			return Check{Status: Change, Detail: takeOver}, nil
 		}
 		return Check{}, conflict(fmt.Sprintf("the skill folder %s exists and FAM did not make it. Remove or rename it, or rename the skill", d))
@@ -448,10 +452,9 @@ func (t *SkillTask) Apply(ctx context.Context, env *Env) (string, error) {
 		return "", err
 	}
 	d := t.dir(env)
-	// The user made this folder, and it has the content of the config: only add the marker.
-	if m, err := env.T.Stat(ctx, d+"/"+managedMarker, false); err != nil {
-		return "", err
-	} else if !m.Exists {
+	// The user made this folder, and it has the content of the config: only add the marker. In all
+	// other cases, the write below stops at a folder without a marker.
+	if t.adopt {
 		same, err := ownSkillFolder(ctx, env, d, src)
 		if err != nil {
 			return "", err
@@ -494,6 +497,8 @@ type SkillLinkTask struct {
 	base
 	Name_  string
 	loader *asyncSkill
+	// replace is true when the last check found a folder of the user to replace with the link.
+	replace bool
 }
 
 // Kind implements Task.
@@ -508,6 +513,7 @@ func (t *SkillLinkTask) specReqs(env *Env) []transport.SpecReq {
 
 // Check implements Task.
 func (t *SkillLinkTask) Check(ctx context.Context, env *Env) (Check, error) {
+	t.replace = false
 	p := env.Home(".claude/skills/" + t.Name_)
 	want := env.Home(agentsSkills + "/" + t.Name_)
 	fi, err := env.T.Stat(ctx, p, false)
@@ -516,7 +522,7 @@ func (t *SkillLinkTask) Check(ctx context.Context, env *Env) (Check, error) {
 	}
 	switch {
 	case !fi.Exists:
-		if err := env.parentProblem(ctx, p, false); err != nil {
+		if err := env.layoutProblem(ctx, t); err != nil {
 			return Check{}, err
 		}
 		return Check{
@@ -549,6 +555,7 @@ func (t *SkillLinkTask) Check(ctx context.Context, env *Env) (Check, error) {
 			return Check{}, err
 		}
 		if same {
+			t.replace = true
 			return Check{Status: Change, Detail: replaceFolder}, nil
 		}
 	}
@@ -568,9 +575,7 @@ func (t *SkillLinkTask) Apply(ctx context.Context, env *Env) (string, error) {
 	p := env.Home(".claude/skills/" + t.Name_)
 	want := env.Home(agentsSkills + "/" + t.Name_)
 	remove := ""
-	if fi, err := env.T.Stat(ctx, p, false); err != nil {
-		return "", err
-	} else if fi.Type == "dir" {
+	if t.replace {
 		// Remove the folder only while the skill has the same content in ~/.agents/skills.
 		// The rule for linked parents is only for the folder that FAM removes, as in Check.
 		src, err := t.source(ctx)

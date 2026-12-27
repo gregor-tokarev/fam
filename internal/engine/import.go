@@ -81,7 +81,7 @@ type importer struct {
 }
 
 // brokenParent reports whether something above rel (relative to the home folder) is not a folder, as
-// parentProblem does. The report names it once.
+// layoutProblem does. The report names it once.
 func (im *importer) brokenParent(rel string) bool {
 	for d := path.Dir(rel); d != "."; d = path.Dir(d) {
 		if fi, err := os.Stat(im.env.Home(d)); exists(im.env.Home(d)) && (err != nil || !fi.IsDir()) {
@@ -413,7 +413,7 @@ func (im *importer) skills(ctx context.Context) {
 		if inBundle[n] {
 			continue
 		}
-		hidden := secretValue.MatchString(n)
+		hidden := secretValue().MatchString(n)
 		if exists(im.env.Home(agentsSkills + "/" + n + "/" + managedMarker)) {
 			if hidden {
 				n = "a skill with a name that looks like a secret"
@@ -491,11 +491,16 @@ func cause(err error) string {
 	return err.Error()
 }
 
+// lazyRegexp compiles a pattern at its first use: only an import needs these patterns.
+func lazyRegexp(pattern string) func() *regexp.Regexp {
+	return sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(pattern) })
+}
+
 // secretFile matches the names of files that usually hold secrets.
-var secretFile = regexp.MustCompile(`(?i)^(.*\.env(\..+)?|\.netrc|\.npmrc|\.pypirc|\.git-credentials|id_(rsa|dsa|ecdsa|ed25519)|(credentials|secrets?|auth)(\.(json|ya?ml|toml|txt))?|\.credentials\.json|.*\.(pem|key|p12|pfx|jks|kdbx))$`)
+var secretFile = lazyRegexp(`(?i)^(.*\.env(\..+)?|\.netrc|\.npmrc|\.pypirc|\.git-credentials|id_(rsa|dsa|ecdsa|ed25519)|(credentials|secrets?|auth)(\.(json|ya?ml|toml|txt))?|\.credentials\.json|.*\.(pem|key|p12|pfx|jks|kdbx))$`)
 
 // secretValue matches the common forms of tokens and private keys, also in a name.
-var secretValue = regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:^|[^A-Za-z0-9])(?:sk-[A-Za-z0-9_-]{20,}|[sr]k_(?:live|test)_[A-Za-z0-9]{10,}|whsec_[A-Za-z0-9]{20,}|hf_[A-Za-z0-9]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|glpat-[A-Za-z0-9_-]{20,}|xox[abeprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|npm_[A-Za-z0-9]{36})`)
+var secretValue = lazyRegexp(`-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:^|[^A-Za-z0-9])(?:sk-[A-Za-z0-9_-]{20,}|[sr]k_(?:live|test)_[A-Za-z0-9]{10,}|whsec_[A-Za-z0-9]{20,}|hf_[A-Za-z0-9]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|glpat-[A-Za-z0-9_-]{20,}|xox[abeprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|npm_[A-Za-z0-9]{36})`)
 
 const (
 	// passName matches the short names of passwords. In other names, pass is a normal word of code.
@@ -506,7 +511,7 @@ const (
 
 // secretText matches forms that always hold a secret: an authorization or key header, a quoted value
 // or a whole NAME=value line with a secret name, and a password in a URL or for curl.
-var secretText = regexp.MustCompile(`(?im)authorization["']?[ \t]*[:=][ \t]*["']?(?:bearer|basic|token)[ \t]+([^\s"']{8,})` +
+var secretText = lazyRegexp(`(?im)authorization["']?[ \t]*[:=][ \t]*["']?(?:bearer|basic|token)[ \t]+([^\s"']{8,})` +
 	`|\bx-[a-z-]*(?:key|token|secret)["']?[ \t]*:[ \t]*["']?([^\s"']{8,})` +
 	`|` + secretName + `[:=][ \t]*["']([^\s"']{8,})["']` +
 	`|^[ \t]*(?:export[ \t]+)?[A-Z0-9_]*` + secretName + `=[ \t]*([^\s"'()]{8,})[ \t]*(?:#.*)?$` +
@@ -514,19 +519,19 @@ var secretText = regexp.MustCompile(`(?im)authorization["']?[ \t]*[:=][ \t]*["']
 	`|\bcurl\b[^\n]*?[ \t](?:-u|--user)[ \t=]*["']?[^\s:"'$<{]+:([^\s"'\x60]+)`)
 
 // secretWord matches forms that are also normal text or code. They count only with a digit.
-var secretWord = regexp.MustCompile(`(?i)(?:` + secretName + `[:=][ \t]*|\b(?:bearer|basic)[ \t]+)(?:` + quoted + `|([A-Za-z0-9+/_.~=-]{8,}))`)
+var secretWord = lazyRegexp(`(?i)(?:` + secretName + `[:=][ \t]*|\b(?:bearer|basic)[ \t]+)(?:` + quoted + `|([A-Za-z0-9+/_.~=-]{8,}))`)
 
 // passphrase matches a quoted password, also with spaces. It counts when it does not describe a field.
-var passphrase = regexp.MustCompile(`(?i)(?:passw(?:or)?d|passphrase|` + passName + `)(?:_[a-z0-9_]+)?["']?[ \t]*[:=][ \t]*` + quoted)
+var passphrase = lazyRegexp(`(?i)(?:passw(?:or)?d|passphrase|` + passName + `)(?:_[a-z0-9_]+)?["']?[ \t]*[:=][ \t]*` + quoted)
 
-var description = regexp.MustCompile(`(?i)\b(the|an?|your|user|password|passphrase|must|enter|required|optional|invalid|is)\b`)
+var description = lazyRegexp(`(?i)\b(the|an?|your|user|password|passphrase|must|enter|required|optional|invalid|is)\b`)
 
 // notSecret matches the start of a setting about a secret, for example its file or type.
-var notSecret = regexp.MustCompile(`(?i)^[^:=]*(token|secret|passw(or)?d|passphrase|pass|pwd|credentials?|key)[a-z0-9_]*_(name|type|file|path|ur[il]|count|limit|endpoint|provider|algo|algorithm)["']?[ \t]*[:=]`)
+var notSecret = lazyRegexp(`(?i)^[^:=]*(token|secret|passw(or)?d|passphrase|pass|pwd|credentials?|key)[a-z0-9_]*_(name|type|file|path|ur[il]|count|limit|endpoint|provider|algo|algorithm)["']?[ \t]*[:=]`)
 
 // placeholder matches the values of documentation: a variable, a template, a path, a web address, or
 // words without a digit that say so.
-var placeholder = regexp.MustCompile(`^(\$[A-Z_][A-Z0-9_]*|\$[A-Za-z_]+|\$[{(].*|<.*|[{%\[].*|(~|\.{1,2})/.*|/(home|Users|abs|path|etc|var|opt|tmp|run|usr)/.*|https?://.*|[A-Za-z_-]*[xX]{3,}[xX_-]*|\*+|.{0,12}(\.{3}|…)|(?i:pass(word)?|secret|token|same-origin|[a-z_ .-]*(your|example|placeholder|changeme|replace)[a-z_ .-]*)|[a-z_.]+,)$`)
+var placeholder = lazyRegexp(`^(\$[A-Z_][A-Z0-9_]*|\$[A-Za-z_]+|\$[{(].*|<.*|[{%\[].*|(~|\.{1,2})/.*|/(home|Users|abs|path|etc|var|opt|tmp|run|usr)/.*|https?://.*|[A-Za-z_-]*[xX]{3,}[xX_-]*|\*+|.{0,12}(\.{3}|…)|(?i:pass(word)?|secret|token|same-origin|[a-z_ .-]*(your|example|placeholder|changeme|replace)[a-z_ .-]*)|[a-z_.]+,)$`)
 
 // Each match of secretValue has one of valueWords, and each match of the other patterns has one of
 // textWords or nameWords.
@@ -544,7 +549,7 @@ func containsAny(data []byte, words []string) bool {
 // a file out of the project, and the report names it.
 func hasSecret(data []byte) bool {
 	data = bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n"))
-	if containsAny(data, valueWords) && secretValue.Match(data) {
+	if containsAny(data, valueWords) && secretValue().Match(data) {
 		return true
 	}
 	// Read only the lines with a word of the patterns: a skill can have large files. A shell command
@@ -560,15 +565,15 @@ func hasSecret(data []byte) bool {
 	find := func(re *regexp.Regexp, counts func(v []byte) bool) bool {
 		for _, m := range re.FindAllSubmatch(data, -1) {
 			v := bytes.Join(m[1:], nil)
-			if !placeholder.Match(v) && !notSecret.Match(m[0]) && counts(v) {
+			if !placeholder().Match(v) && !notSecret().Match(m[0]) && counts(v) {
 				return true
 			}
 		}
 		return false
 	}
-	return find(secretText, func([]byte) bool { return true }) ||
-		find(secretWord, func(v []byte) bool { return bytes.ContainsAny(v, "0123456789") }) ||
-		find(passphrase, func(v []byte) bool { return !description.Match(v) })
+	return find(secretText(), func([]byte) bool { return true }) ||
+		find(secretWord(), func(v []byte) bool { return bytes.ContainsAny(v, "0123456789") }) ||
+		find(passphrase(), func(v []byte) bool { return !description().Match(v) })
 }
 
 // importSkill reads a skill folder, or returns why FAM does not copy it into a project.
@@ -594,7 +599,7 @@ func importSkill(name, dir string) (*SkillSource, string) {
 		}
 		rel, _ := filepath.Rel(dir, p)
 		switch {
-		case secretValue.MatchString(rel):
+		case secretValue().MatchString(rel):
 			return errors.New("the name of a file in it looks like a secret")
 		case d.Name() == ".git":
 			return errors.New("it is a Git checkout. List its repository with `new fam.AgentSkill { source = \"https://github.com/…\" }`")
@@ -602,7 +607,7 @@ func importSkill(name, dir string) (*SkillSource, string) {
 			return nil
 		case !d.Type().IsRegular():
 			return fmt.Errorf("%s is not a regular file (for example a link)", rel)
-		case secretFile.MatchString(d.Name()):
+		case secretFile().MatchString(d.Name()):
 			return fmt.Errorf("%s can hold secrets", rel)
 		}
 		fi, err := d.Info()
@@ -666,7 +671,7 @@ func readRegular(p string, limit int64) ([]byte, error) {
 
 // textFile matches the names of instruction files. A link to another kind of file, for example
 // the settings or the login of an agent, is not an instruction file.
-var textFile = regexp.MustCompile(`(?i)\.(md|mdc|mdx|markdown|txt)$`)
+var textFile = lazyRegexp(`(?i)\.(md|mdc|mdx|markdown|txt)$`)
 
 // instruction reads an instruction file. real is the file behind its links.
 func (im *importer) instruction(p, real string) (string, error) {
@@ -678,7 +683,7 @@ func (im *importer) instruction(p, real string) (string, error) {
 	if fi, err := os.Stat(real); err == nil && !fi.Mode().IsRegular() {
 		return "", errors.New("it is not a regular file")
 	}
-	if name := filepath.Base(real); !textFile.MatchString(name) || secretFile.MatchString(name) {
+	if name := filepath.Base(real); !textFile().MatchString(name) || secretFile().MatchString(name) {
 		return "", errors.New("it is a link to a file that is not a Markdown or text file, so it can hold settings or secrets")
 	}
 	data, err := readRegular(real, maxSkillFile+1)
@@ -802,7 +807,7 @@ func (im *importer) effects(ctx context.Context) {
 			continue
 		}
 		if old, err := os.Readlink(im.env.Path(t.Path)); err == nil {
-			if secretValue.MatchString(old) {
+			if secretValue().MatchString(old) {
 				old = "another file"
 			}
 			if sameFile(im.env.Path(t.Path), im.env.Path(t.Target)) {

@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"fmt"
 	"os"
-	"path"
 	"strconv"
 	"strings"
 
@@ -96,7 +95,7 @@ func (t *FileTask) Check(ctx context.Context, env *Env) (Check, error) {
 	switch {
 	case !fi.Exists:
 		if t.CheckParent {
-			if err := env.parentProblem(ctx, p, t.sudo); err != nil {
+			if err := env.layoutProblem(ctx, t); err != nil {
 				return Check{}, err
 			}
 		}
@@ -185,8 +184,8 @@ func (t *SymlinkTask) Check(ctx context.Context, env *Env) (Check, error) {
 	if fi.Type == "link" && fi.Target == target {
 		return Check{Status: Satisfied}, nil
 	}
-	if err := t.linkProblem(ctx, env, p, target); err != nil {
-		return Check{}, err
+	if err := env.layoutProblem(ctx, t); err != nil {
+		return Check{}, sudoHint(err, t.sudo, "symlink")
 	}
 	switch {
 	case !fi.Exists:
@@ -241,26 +240,6 @@ ln -s -- %[2]s "$p"`, qp, transport.Quote(target), yesNo(t.Backup), backupName)
 
 // backupName sets b to a new name for a copy of $p. It never names an existing copy.
 const backupName = `b="$p.fam-backup-$(date +%Y%m%d%H%M%S)"; while [ -e "$b" ] || [ -L "$b" ]; do b="$b-1"; done`
-
-// linkProblem returns a conflict when the link would replace its own target, because the folder of
-// one is a link to the folder of the other (for example ~/.claude to ~/.agents).
-func (t *SymlinkTask) linkProblem(ctx context.Context, env *Env, p, target string) error {
-	if err := env.parentProblem(ctx, p, t.sudo); err != nil {
-		return sudoHint(err, t.sudo, "symlink")
-	}
-	if path.Base(p) != path.Base(target) {
-		return nil
-	}
-	dir, want := path.Dir(p), path.Dir(target)
-	r, err := env.ShOK(ctx, fmt.Sprintf(`if [ %s -ef %s ]; then echo same; fi`, transport.Quote(dir), transport.Quote(want)), t.sudo, "compare "+p)
-	if err != nil {
-		return sudoHint(err, t.sudo, "symlink")
-	}
-	if r.Out() == "same" {
-		return conflict(fmt.Sprintf("%s and %s are the same folder, because one is a link to the other. FAM needs %s as a link to %s. Make them two separate folders", dir, want, p, target))
-	}
-	return nil
-}
 
 func yesNo(b bool) string {
 	if b {

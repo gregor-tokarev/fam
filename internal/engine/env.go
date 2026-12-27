@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"path"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gregor-tokarev/fam/internal/config"
@@ -35,35 +35,15 @@ type Env struct {
 	aptUpdated bool
 	// withoutFAM keeps scripts from loading the FAM environment and its secrets (fam import).
 	withoutFAM bool
-	// parents keeps the answers of parentProblem for each folder.
-	parents sync.Map
-}
-
-// parentProblem returns a conflict when something above the missing path p is not a folder, for
-// example a file, or a link to a file or to a missing place: FAM cannot create p there.
-func (e *Env) parentProblem(ctx context.Context, p string, sudo bool) error {
-	dir := path.Dir(p)
-	link, ok := e.parents.Load(dir)
-	if !ok {
-		r, err := e.ShOK(ctx, fmt.Sprintf(`d=%s
-while [ "$d" != / ] && [ "$d" != . ]; do
-  if { [ -e "$d" ] || [ -L "$d" ]; } && [ ! -d "$d" ]; then printf '%%s\n' "$d"; exit 0; fi
-  d=$(dirname -- "$d")
-done`, transport.Quote(dir)), sudo, "look above "+p)
-		if err != nil {
-			return err
-		}
-		link = r.Out()
-		e.parents.Store(dir, link)
-	}
-	if link != "" {
-		return conflict(fmt.Sprintf("%s is not a folder and does not lead to one. FAM needs a folder there. Replace or remove it", link))
-	}
-	return nil
+	// layouts holds the checks of the folders above the paths of all tasks, without and with sudo.
+	layouts map[bool]*layout
+	// changed is true after the first change of FAM on the machine.
+	changed atomic.Bool
 }
 
 // markChanging tells the transport that FAM is about to change the machine.
 func (e *Env) markChanging(ctx context.Context) {
+	e.changed.Store(true)
 	if ct, ok := e.T.(transport.ConnTracker); ok {
 		ct.MarkChanged(ctx)
 	}

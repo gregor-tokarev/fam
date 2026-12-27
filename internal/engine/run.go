@@ -585,9 +585,16 @@ func checkAll(ctx context.Context, env *Env, ts []Task, rp *running) (out []chec
 	prevCache := env.mgrCache
 	env.mgrCache = newManagerCache(ts)
 	defer func() { env.mgrCache = prevCache }()
+	var wg sync.WaitGroup
+	if env.T.Kind() == "ssh" && !env.changed.Load() {
+		// Do not wait for the first task that needs the answers: that is one more network wait.
+		for _, l := range env.layouts {
+			wg.Add(1)
+			go func() { defer wg.Done(); l.run(ctx, env) }()
+		}
+	}
 	var mu sync.Mutex
 	var stop atomic.Bool
-	var wg sync.WaitGroup
 	sem := make(chan struct{}, maxCheckConcurrency(env.T))
 	for i, t := range ts {
 		sem <- struct{}{}

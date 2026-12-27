@@ -491,7 +491,7 @@ func (t *ManagedFileTask) Check(ctx context.Context, env *Env) (Check, error) {
 		return Check{}, err
 	}
 	if !fi.Exists {
-		if err := env.parentProblem(ctx, p, false); err != nil {
+		if err := env.layoutProblem(ctx, t); err != nil {
 			return Check{}, err
 		}
 		return Check{

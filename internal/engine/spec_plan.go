@@ -48,6 +48,12 @@ func buildSpecChecks(env *Env, sects []Section, update bool) []transport.SpecReq
 		reqs = append(reqs, r)
 	}
 
+	for _, l := range env.layouts {
+		if l.script != "" {
+			add(specExec(l.sudo, l.script, 10*time.Minute))
+		}
+	}
+
 	mc := newManagerCache(all)
 	if mc != nil {
 		for k, entry := range mc.entries {
