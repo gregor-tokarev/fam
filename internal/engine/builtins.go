@@ -603,9 +603,17 @@ func instructionsSection(env *Env, spec *config.Spec) (Section, error) {
 	return Section{Name: "instructions", Tasks: []Task{
 		&ManagedFileTask{base: g, Path: "~/.agents/AGENTS.md", Content: managedContent([]byte(agentsBody))},
 		&ManagedFileTask{base: g, Path: "~/.agents/CLAUDE.md", Content: managedContent([]byte(claudeBody))},
-		&SymlinkTask{base: g, Path: "~/.codex/AGENTS.md", Target: "~/.agents/AGENTS.md", Backup: true},
-		&SymlinkTask{base: g, Path: "~/.claude/CLAUDE.md", Target: "~/.agents/CLAUDE.md", Backup: true},
+		codexInstructions(g),
+		claudeInstructions(g),
 	}}, nil
+}
+
+func codexInstructions(g base) *SymlinkTask {
+	return &SymlinkTask{base: g, Path: "~/.codex/AGENTS.md", Target: "~/.agents/AGENTS.md", Backup: true}
+}
+
+func claudeInstructions(g base) *SymlinkTask {
+	return &SymlinkTask{base: g, Path: "~/.claude/CLAUDE.md", Target: "~/.agents/CLAUDE.md", Backup: true}
 }
 
 // samePath reports whether the cockpit path p (with `~/`) is target, also through links.

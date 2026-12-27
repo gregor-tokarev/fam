@@ -145,15 +145,24 @@ const markerText = "This skill is managed by FAM. FAM replaces or removes this f
 // takeOver is the detail of a skill that the user installed with the content of the config.
 const takeOver = "take over (FAM did not make it, but the content is the same)"
 
+// replaceFolder is the detail of a skill folder in ~/.claude/skills with the content of the skill.
+const replaceFolder = "replace the folder with a link (the content is the same)"
+
 // sameSkillFolder reports whether dir is a real folder with exactly the files of the skill. A folder
-// with anything else in it, for example a link, is not the same.
+// with anything else in it, for example a link, is not the same. A folder that FAM cannot read in
+// full is not the same, and neither is one behind a linked parent folder (for example a dotfiles
+// repository): the files there belong to another place.
 func sameSkillFolder(ctx context.Context, env *Env, dir string, src *SkillSource) (bool, error) {
-	r, err := env.ShOK(ctx, fmt.Sprintf(`d=%s
-[ -d "$d" ] && [ ! -L "$d" ] && [ -z "$(find "$d" ! -type f ! -type d | head -n 1)" ] && echo plain; exit 0`, transport.Quote(dir)), false, "look into "+dir)
+	r, err := env.ShOK(ctx, fmt.Sprintf(`d=%s; p=$(dirname -- "$d")
+[ -d "$d" ] && [ ! -L "$d" ] && [ ! -L "$p" ] && [ ! -L "$(dirname -- "$p")" ] && [ -z "$(find "$d" ! -type f ! -type d | head -n 1)" ] && echo plain; exit 0`, transport.Quote(dir)), false, "look into "+dir)
 	if err != nil || r.Out() != "plain" {
 		return false, err
 	}
 	got, err := remoteDigest(ctx, env, dir)
+	var ee *ExitError
+	if errors.As(err, &ee) {
+		return false, nil // a file or folder that FAM cannot read
+	}
 	return err == nil && got == src.digest(), err
 }
 
@@ -167,6 +176,7 @@ cd %s
 find . -type f ! -path ./%s -exec sh -c '
 set -e
 for f do
+  [ -r "$f" ] || { echo "a file is not readable" >&2; exit 1; }
   n=$(printf "%%s" "${f#./}" | od -An -v -tx1 | tr -d " \n")
   h=$(%s < "$f" | awk "{print \$1}")
   x=false; [ -z "$(find "$f" -prune -perm -u+x)" ] || x=true
@@ -179,8 +189,11 @@ done' sh {} +`, transport.Quote(dir), managedMarker, env.T.SHA256Cmd())
 	var lines []string
 	for _, l := range strings.Split(strings.TrimSpace(r.Out()), "\n") {
 		f := strings.Fields(l)
-		if len(f) != 3 {
+		if len(f) == 0 {
 			continue
+		}
+		if len(f) != 3 {
+			return "", fmt.Errorf("digest of %s: FAM could not read every file", dir)
 		}
 		name, err := hex.DecodeString(f[0])
 		if err != nil || len(f[1]) != 64 {
@@ -515,7 +528,7 @@ func (t *SkillLinkTask) Check(ctx context.Context, env *Env) (Check, error) {
 			return Check{}, err
 		}
 		if same {
-			return Check{Status: Change, Detail: "replace the folder with a link (the content is the same)"}, nil
+			return Check{Status: Change, Detail: replaceFolder}, nil
 		}
 	}
 	return Check{}, conflict(fmt.Sprintf("%s exists and FAM did not make it. Remove or rename it, or rename the skill", p))

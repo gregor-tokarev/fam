@@ -1,11 +1,11 @@
 package engine
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -13,8 +13,11 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
+	"unicode"
 
 	"github.com/gregor-tokarev/fam/internal/config"
 	"github.com/gregor-tokarev/fam/internal/facts"
@@ -36,6 +39,8 @@ type Import struct {
 	Shared, Claude string
 	// Gaps are the things that FAM saw and does not write into the project.
 	Gaps []ImportGap
+	// Effects are the changes of the first apply to things that the user made.
+	Effects []string
 	// Managed describes what another FAM project already manages on this machine.
 	Managed ImportManaged
 }
@@ -74,7 +79,19 @@ type importer struct {
 }
 
 func (im *importer) gap(name, format string, a ...any) {
-	im.out.Gaps = append(im.out.Gaps, ImportGap{Name: name, Reason: fmt.Sprintf(format, a...)})
+	im.out.Gaps = append(im.out.Gaps, ImportGap{Name: printable(name), Reason: printable(fmt.Sprintf(format, a...))})
+}
+
+func (im *importer) effect(format string, a ...any) {
+	im.out.Effects = append(im.out.Effects, printable(fmt.Sprintf(format, a...)))
+}
+
+// printable makes a text safe for a terminal: a file name can have control characters.
+func printable(s string) string {
+	if strings.ContainsFunc(s, func(r rune) bool { return !unicode.IsPrint(r) }) {
+		return strings.ReplaceAll(strings.Trim(strconv.Quote(s), `"`), `\"`, `"`)
+	}
+	return s
 }
 
 // ScanMachine reads this machine for `fam import`. It uses the checks of the tasks, which change
@@ -110,13 +127,11 @@ func ScanMachine(ctx context.Context, std func(context.Context, facts.Facts) ([]
 	if err := im.bundles(ctx, candidates); err != nil {
 		return nil, err
 	}
-	if err := im.skills(ctx); err != nil {
-		return nil, err
-	}
-	if err := im.instructions(ctx); err != nil {
-		return nil, err
-	}
-	return im.out, im.managed()
+	im.skills(ctx)
+	im.instructions(ctx)
+	im.effects(ctx)
+	im.managed()
+	return im.out, ctx.Err()
 }
 
 // problem returns why a task does not accept the machine as it is, or "".
@@ -133,6 +148,10 @@ func reason(err error) string {
 	var ee *ExitError
 	if errors.As(err, &ee) {
 		return fmt.Sprintf("%s failed with exit code %d", ee.Label, ee.Code)
+	}
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		return "FAM cannot read " + pe.Path + ": " + pe.Err.Error()
 	}
 	return firstLine(err.Error())
 }
@@ -152,7 +171,8 @@ func (im *importer) agents(ctx context.Context) error {
 		// The first task is the CLI. The others are the links to the instructions and the skills.
 		c, err := check(ctx, im.env, sec.Tasks[0])
 		if err != nil {
-			return errors.New(reason(err))
+			im.gap("agent "+n, "%s", reason(err))
+			continue
 		}
 		if c.Status != Satisfied {
 			continue
@@ -203,10 +223,13 @@ func (im *importer) bundles(ctx context.Context, candidates []ImportCandidate) e
 		}()
 	}
 	wg.Wait()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	for i, r := range results {
 		switch {
 		case r.err != nil:
-			return r.err
+			im.gap(candidates[i].Call, "%s", reason(r.err))
 		case r.b != nil:
 			im.out.Bundles = append(im.out.Bundles, *r.b)
 		case r.gap != "":
@@ -340,7 +363,7 @@ func (im *importer) unsatisfied(ctx context.Context, ts []Task, files map[string
 }
 
 // skills finds the skills that no FAM project manages.
-func (im *importer) skills(ctx context.Context) error {
+func (im *importer) skills(ctx context.Context) {
 	inBundle := map[string]bool{}
 	for _, b := range im.out.Bundles {
 		for _, n := range b.skills {
@@ -351,7 +374,7 @@ func (im *importer) skills(ctx context.Context) error {
 	for _, dir := range []string{agentsSkills, ".claude/skills"} {
 		entries, err := os.ReadDir(im.env.Home(dir))
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
+			im.gap("~/"+dir, "FAM cannot read the folder: %s. Fix this before the first apply", cause(err))
 		}
 		for _, e := range entries {
 			// Tools keep their own data in hidden folders.
@@ -365,25 +388,37 @@ func (im *importer) skills(ctx context.Context) error {
 		sorted = append(sorted, n)
 	}
 	sort.Strings(sorted)
+	var taken, replaced []string
 	for _, n := range sorted {
 		if inBundle[n] {
 			continue
 		}
+		if secretValue.MatchString(n) {
+			im.gap("a skill", "the name of its folder looks like a secret, so FAM does not show it")
+			continue
+		}
 		dir, link := im.env.Home(agentsSkills+"/"+n), im.env.Home(".claude/skills/"+n)
 		if exists(dir + "/" + managedMarker) {
-			im.out.Managed.Skills = append(im.out.Managed.Skills, n)
+			im.out.Managed.Skills = append(im.out.Managed.Skills, printable(n))
 			continue
 		}
 		if !exists(dir) {
 			dir = link
 		}
 		src, why := importSkill(n, dir)
+		var details []string
 		if why == "" {
 			loader := resolvedSkill(src)
 			for _, t := range []Task{&SkillTask{loader: loader}, &SkillLinkTask{Name_: n, loader: loader}} {
-				if why = im.problem(ctx, t); why != "" {
+				c, err := check(ctx, im.env, t)
+				if err != nil {
+					why = reason(err)
+					if c.Status == Conflict && (im.linkedParent(dir) || im.linkedParent(link)) {
+						why = "its folder is behind a link to another place, for example a dotfiles repository. FAM does not change the files there"
+					}
 					break
 				}
+				details = append(details, c.Detail)
 			}
 		}
 		if why != "" {
@@ -391,48 +426,116 @@ func (im *importer) skills(ctx context.Context) error {
 			continue
 		}
 		im.out.Skills = append(im.out.Skills, src)
-	}
-	return nil
-}
-
-// secretFile matches the names of files that usually hold secrets.
-var secretFile = regexp.MustCompile(`(?i)^(\.env(\..+)?|\.netrc|\.npmrc|\.pypirc|id_(rsa|dsa|ecdsa|ed25519)|credentials(\.json)?|.*\.(pem|key|p12|pfx))$`)
-
-// secretValue matches the common forms of tokens and private keys.
-var secretValue = regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|glpat-[A-Za-z0-9_-]{20,}|xox[abeprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|npm_[A-Za-z0-9]{36})`)
-
-// secretText matches forms that always hold a secret: an authorization header, a quoted value or a
-// whole NAME=value line with a secret name, and a password in a URL.
-var secretText = regexp.MustCompile(`(?im)authorization["']?[ \t]*[:=][ \t]*["']?(?:bearer|basic|token)[ \t]+([^\s"']{8,})` +
-	`|` + secretName + `["']?[ \t]*[:=][ \t]*["']([^\s"']{8,})["']` +
-	`|^[ \t]*(?:export[ \t]+)?[A-Z0-9_]*` + secretName + `=([^\s"'()]{8,})[ \t]*$` +
-	`|[a-z][a-z0-9+.-]*://[^\s/:@]*:([^\s/@]+)@`)
-
-// secretWord matches forms that are also normal text or code. They count only with a digit.
-var secretWord = regexp.MustCompile(`(?i)(?:` + secretName + `["']?[ \t]*[:=][ \t]*|\b(?:bearer|basic)[ \t]+)(?:"([^"\n]{8,})"|'([^'\n]{8,})'|([A-Za-z0-9+/_.~=-]{8,}))`)
-
-const secretName = `(?:token|secret|passw(?:or)?d|api_?key|access_?key|private_?key|credentials?)`
-
-// placeholder matches the example values of documentation.
-var placeholder = regexp.MustCompile(`(?i)^(\$.*|<.*|\{.*|x+|\*+|\.+|pass(word)?|secret|token|.*(your|example|placeholder|changeme).*)$`)
-
-// hasSecret reports whether a text looks like it holds a secret. It is strict: a false alarm leaves
-// a file out of the project, and the report names it.
-func hasSecret(data []byte) bool {
-	if secretValue.Match(data) {
-		return true
-	}
-	for _, m := range secretText.FindAllSubmatch(data, -1) {
-		if !placeholder.Match(bytes.Join(m[1:], nil)) {
-			return true
+		if slices.Contains(details, takeOver) {
+			taken = append(taken, n)
+		}
+		if slices.Contains(details, replaceFolder) {
+			replaced = append(replaced, n)
 		}
 	}
-	for _, m := range secretWord.FindAllSubmatch(data, -1) {
-		if v := bytes.Join(m[1:], nil); !placeholder.Match(v) && bytes.ContainsAny(v, "0123456789") {
+	if len(taken) > 0 {
+		im.effect("takes over these skill folders in ~/.agents/skills. From then on, FAM updates and removes them with the project: %s", strings.Join(taken, ", "))
+	}
+	if len(replaced) > 0 {
+		im.effect("replaces these skill folders in ~/.claude/skills with links to the same files in ~/.agents/skills: %s", strings.Join(replaced, ", "))
+	}
+}
+
+// linkedParent reports whether one of the two folders above p is a link.
+func (im *importer) linkedParent(p string) bool {
+	for _, d := range []string{filepath.Dir(p), filepath.Dir(filepath.Dir(p))} {
+		if fi, err := os.Lstat(d); err == nil && fi.Mode()&os.ModeSymlink != 0 {
 			return true
 		}
 	}
 	return false
+}
+
+// cause is the reason of a file error without the path.
+func cause(err error) string {
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		return pe.Err.Error()
+	}
+	return err.Error()
+}
+
+// secretFile matches the names of files that usually hold secrets.
+var secretFile = regexp.MustCompile(`(?i)^(.*\.env(\..+)?|\.netrc|\.npmrc|\.pypirc|\.git-credentials|id_(rsa|dsa|ecdsa|ed25519)|(credentials|secrets?|auth)(\.(json|ya?ml|toml|txt))?|\.credentials\.json|.*\.(pem|key|p12|pfx|jks|kdbx))$`)
+
+// secretValue matches the common forms of tokens and private keys, also in a name.
+var secretValue = regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:^|[^A-Za-z0-9])(?:sk-[A-Za-z0-9_-]{20,}|[sr]k_(?:live|test)_[A-Za-z0-9]{10,}|whsec_[A-Za-z0-9]{20,}|hf_[A-Za-z0-9]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|glpat-[A-Za-z0-9_-]{20,}|xox[abeprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|npm_[A-Za-z0-9]{36})`)
+
+const (
+	secretName = `(?:token|secret|passw(?:or)?d|passphrase|credentials?|(?:api|access|private|secret|encryption|signing|auth|master|account|service|client|session|license)[_-]?key)(?:_[a-z0-9_]+)?["']?[ \t]*`
+	quoted     = `(?:"([^"\n]{8,})"|'([^'\n]{8,})')`
+)
+
+// secretText matches forms that always hold a secret: an authorization or key header, a quoted value
+// or a whole NAME=value line with a secret name, and a password in a URL or for curl.
+var secretText = regexp.MustCompile(`(?im)authorization["']?[ \t]*[:=][ \t]*["']?(?:bearer|basic|token)[ \t]+([^\s"']{8,})` +
+	`|\bx-[a-z-]*(?:key|token|secret)["']?[ \t]*:[ \t]*["']?([^\s"']{8,})` +
+	`|` + secretName + `[:=][ \t]*["']([^\s"']{8,})["']` +
+	`|^[ \t]*(?:export[ \t]+)?[A-Z0-9_]*` + secretName + `=[ \t]*([^\s"'()]{8,})[ \t]*(?:#.*)?$` +
+	`|[a-z][a-z0-9+.-]*://[^\s/:@]*:([^\s/@]+)@` +
+	`|\bcurl\b[^\n]*?[ \t](?:-u|--user)[ \t=]*["']?[^\s:"'$<{]+:([^\s"']+)`)
+
+// secretWord matches forms that are also normal text or code. They count only with a digit.
+var secretWord = regexp.MustCompile(`(?i)(?:` + secretName + `[:=][ \t]*|\b(?:bearer|basic)[ \t]+)(?:` + quoted + `|([A-Za-z0-9+/_.~=-]{8,}))`)
+
+// passphrase matches a quoted password, also with spaces. It counts when it does not describe a field.
+var passphrase = regexp.MustCompile(`(?i)(?:passw(?:or)?d|passphrase)(?:_[a-z0-9_]+)?["']?[ \t]*[:=][ \t]*` + quoted)
+
+var description = regexp.MustCompile(`(?i)\b(the|an?|your|user|password|passphrase|must|enter|required|optional|invalid|is)\b`)
+
+// notSecret matches a setting about a secret, for example its file or type.
+var notSecret = regexp.MustCompile(`(?i)_(name|type|file|path|ur[il]|count|limit|endpoint)["']?[ \t]*[:=]`)
+
+// placeholder matches the values of documentation: a variable, a template, a path, a web address, or
+// words without a digit that say so.
+var placeholder = regexp.MustCompile(`^(\$[A-Z_][A-Z0-9_]*|\$[A-Za-z_]+|\$[{(].*|<.*|[{%\[].*|(~|\.{1,2})/.*|/(home|Users|abs|path|etc|var|opt|tmp|run|usr)/.*|https?://.*|[A-Za-z_-]*[xX]{3,}[xX_-]*|\*+|.{0,12}(\.{3}|…)|(?i:pass(word)?|secret|token|same-origin|[a-z_ .-]*(your|example|placeholder|changeme|replace)[a-z_ .-]*)|[a-z_.]+,)$`)
+
+// Each match of secretValue has one of valueWords, and each match of the other patterns has one of
+// textWords or nameWords.
+var (
+	valueWords = []string{"PRIVATE KEY", "sk-", "k_live_", "k_test_", "whsec_", "hf_", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "glpat-", "xox", "AKIA", "AIza", "npm_"}
+	textWords  = []string{"bearer", "basic", "://", "curl"}
+	nameWords  = []string{"token", "secret", "passw", "passphrase", "credential", "key", "authorization"} // with : or =
+)
+
+func containsAny(data []byte, words []string) bool {
+	return slices.ContainsFunc(words, func(w string) bool { return bytes.Contains(data, []byte(w)) })
+}
+
+// hasSecret reports whether a text looks like it holds a secret. It is strict: a false alarm leaves
+// a file out of the project, and the report names it.
+func hasSecret(data []byte) bool {
+	data = bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n"))
+	if containsAny(data, valueWords) && secretValue.Match(data) {
+		return true
+	}
+	// Read only the lines with a word of the patterns: a skill can have large files. A shell command
+	// on more than one line is one line here.
+	var lines []byte
+	for line := range bytes.Lines(bytes.ReplaceAll(data, []byte("\\\n"), []byte(" "))) {
+		l := bytes.ToLower(line)
+		if containsAny(l, textWords) || bytes.ContainsAny(l, ":=") && containsAny(l, nameWords) {
+			lines = append(lines, line...)
+		}
+	}
+	data = lines
+	find := func(re *regexp.Regexp, counts func(v []byte) bool) bool {
+		for _, m := range re.FindAllSubmatch(data, -1) {
+			v := bytes.Join(m[1:], nil)
+			if !placeholder.Match(v) && !notSecret.Match(m[0]) && counts(v) {
+				return true
+			}
+		}
+		return false
+	}
+	return find(secretText, func([]byte) bool { return true }) ||
+		find(secretWord, func(v []byte) bool { return bytes.ContainsAny(v, "0123456789") }) ||
+		find(passphrase, func(v []byte) bool { return !description.Match(v) })
 }
 
 // importSkill reads a skill folder, or returns why FAM does not copy it into a project.
@@ -441,15 +544,15 @@ func importSkill(name, dir string) (*SkillSource, string) {
 		return nil, "the name is not valid for FAM: use letters, digits, '.', '_', and '-'"
 	}
 	if fi, err := os.Lstat(dir); err != nil {
-		return nil, err.Error()
+		return nil, cause(err)
 	} else if fi.Mode()&os.ModeSymlink != 0 {
 		return nil, dir + " is a link to a folder in another place. FAM needs a real folder"
 	}
 	if exists(dir + "/" + managedMarker) {
 		return nil, dir + " has the marker of FAM, but FAM keeps its skills in ~/.agents/skills"
 	}
-	if !exists(dir + "/SKILL.md") {
-		return nil, dir + " has no SKILL.md"
+	if fi, err := os.Lstat(dir + "/SKILL.md"); err != nil || fi.IsDir() {
+		return nil, dir + " has no SKILL.md file"
 	}
 	files, size := 0, int64(0)
 	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
@@ -458,6 +561,8 @@ func importSkill(name, dir string) (*SkillSource, string) {
 		}
 		rel, _ := filepath.Rel(dir, p)
 		switch {
+		case secretValue.MatchString(rel):
+			return errors.New("the name of a file in it looks like a secret")
 		case d.Name() == ".git":
 			return errors.New("it is a Git checkout. List its repository with `new fam.AgentSkill { source = \"https://github.com/…\" }`")
 		case d.IsDir():
@@ -511,27 +616,55 @@ func (s *SkillSource) Write(dir string) error {
 	return nil
 }
 
+// readRegular reads a regular file. It never waits for a named pipe.
+func readRegular(p string, limit int64) ([]byte, error) {
+	f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	if fi, err := f.Stat(); err != nil {
+		return nil, err
+	} else if !fi.Mode().IsRegular() {
+		return nil, errors.New("it is not a regular file")
+	}
+	return io.ReadAll(io.LimitReader(f, limit))
+}
+
+// textFile matches the names of instruction files. A link to another kind of file, for example
+// the settings or the login of an agent, is not an instruction file.
+var textFile = regexp.MustCompile(`(?i)\.(md|mdc|mdx|markdown|txt)$`)
+
+// instruction reads an instruction file. real is the file behind its links.
+func (im *importer) instruction(p, real string) (string, error) {
+	for _, d := range []string{famConfigDir, ".config/fam-secrets"} {
+		if dir, err := filepath.EvalSymlinks(im.env.Home(d)); err == nil && strings.HasPrefix(real, dir+"/") {
+			return "", errors.New("it is a link to a file that can hold secrets")
+		}
+	}
+	if fi, err := os.Stat(real); err == nil && !fi.Mode().IsRegular() {
+		return "", errors.New("it is not a regular file")
+	}
+	if name := filepath.Base(real); !textFile.MatchString(name) || secretFile.MatchString(name) {
+		return "", errors.New("it is a link to a file that is not a Markdown or text file, so it can hold settings or secrets")
+	}
+	data, err := readRegular(real, maxSkillFile)
+	if err != nil {
+		return "", errors.New("FAM cannot read it: " + cause(err))
+	}
+	if line, body, ok := bytes.Cut(data, []byte("\n")); ok && bytes.HasPrefix(line, []byte(managedPrefix)) {
+		im.out.Managed.Found = true
+		data = body
+	}
+	if hasSecret(data) {
+		return "", errors.New("it contains text that looks like a secret")
+	}
+	return strings.Trim(string(data), "\n"), nil
+}
+
 // instructions reads the instruction files. FAM gives the shared text to every agent, and Claude
 // also gets the text of instructions/CLAUDE.md.
-func (im *importer) instructions(ctx context.Context) error {
-	read := func(p string) (string, error) {
-		data, err := os.ReadFile(im.env.Path(p))
-		if errors.Is(err, os.ErrNotExist) {
-			return "", nil
-		}
-		if err != nil {
-			return "", err
-		}
-		if line, body, ok := bytes.Cut(data, []byte("\n")); ok && bytes.HasPrefix(line, []byte(managedPrefix)) {
-			im.out.Managed.Found = true
-			data = body
-		}
-		if hasSecret(data) {
-			im.gap(p, "it contains text that looks like a secret. Apply replaces this file (FAM saves a copy)")
-			return "", nil
-		}
-		return strings.Trim(string(data), "\n"), nil
-	}
+func (im *importer) instructions(ctx context.Context) {
 	// The files that agents read come first, then the files in ~/.agents.
 	shared := []string{"~/.codex/AGENTS.md"}
 	for _, n := range im.out.Agents {
@@ -541,42 +674,38 @@ func (im *importer) instructions(ctx context.Context) error {
 			}
 		}
 	}
-	first := func(paths []string) (text, from string, err error) {
+	first := func(paths []string) (text, from string) {
 		seen := map[string]bool{}
 		for _, p := range paths {
 			real, err := filepath.EvalSymlinks(im.env.Path(p))
-			if err != nil && !errors.Is(err, os.ErrNotExist) {
-				im.gap(p, "FAM cannot read it: %v", err)
+			if err != nil {
+				if exists(im.env.Path(p)) || !errors.Is(err, os.ErrNotExist) {
+					im.gap(p, "FAM cannot read it: %s", cause(err))
+				}
 				continue
 			}
-			if err != nil || seen[real] {
-				continue // missing, or a link to a file that FAM already read
+			if seen[real] {
+				continue // a link to a file that FAM already read
 			}
 			seen[real] = true
-			s, err := read(p)
+			s, err := im.instruction(p, real)
 			switch {
 			case err != nil:
-				return "", "", err
+				im.gap(p, "%s", err)
 			case s == "" || s == text:
 			case text == "":
 				text, from = s, p
 			default:
-				im.gap(p, "it differs from %s, which the project uses. Apply replaces this file (FAM saves a copy)", from)
+				im.gap(p, "it differs from %s, which the project uses", from)
 			}
 		}
-		return text, from, nil
+		return text, from
 	}
-	agents, sharedFrom, err := first(append(shared, "~/.agents/AGENTS.md"))
-	if err != nil {
-		return err
-	}
-	claude, claudeFrom, err := first([]string{"~/.claude/CLAUDE.md", "~/.agents/CLAUDE.md"})
-	if err != nil {
-		return err
-	}
+	agents, sharedFrom := first(append(shared, "~/.agents/AGENTS.md"))
+	claude, claudeFrom := first([]string{"~/.claude/CLAUDE.md", "~/.agents/CLAUDE.md"})
 	if agents != "" && claude != "" {
-		own := withoutShared(claude, agents)
-		if !strings.HasPrefix(claude, agents) {
+		own, starts := withoutShared(claude, agents)
+		if !starts {
 			im.gap(claudeFrom, "it does not start with the text of %s. FAM gives that text to every agent, so Claude also gets it", sharedFrom)
 		}
 		claude = own
@@ -588,31 +717,90 @@ func (im *importer) instructions(ctx context.Context) error {
 		}
 	}
 	im.out.Shared, im.out.Claude = templateText(agents), templateText(claude)
+}
+
+// effects finds what the first apply does to the instruction files and the shell files of the user.
+func (im *importer) effects(ctx context.Context) {
+	stop := func(p string, err error) {
+		const fix = ". Fix this before the first apply"
+		for i := range im.out.Gaps {
+			if g := &im.out.Gaps[i]; g.Name == p {
+				g.Reason += fix
+				return
+			}
+		}
+		im.gap(p, "%s%s", reason(err), fix)
+	}
 	for _, p := range []string{"~/.agents/AGENTS.md", "~/.agents/CLAUDE.md"} {
-		if why := im.problem(ctx, &ManagedFileTask{Path: p}); why != "" {
-			im.gap(p, "%s. Fix this before the first apply", why)
+		c, err := check(ctx, im.env, &ManagedFileTask{Path: p})
+		if err != nil {
+			stop(p, err)
+		} else if strings.HasPrefix(c.Detail, "replace") {
+			im.effect("replaces %s (FAM saves a copy next to it)", p)
 		}
 	}
-	return nil
+	links := []*SymlinkTask{codexInstructions(base{}), claudeInstructions(base{})}
+	for _, n := range im.out.Agents {
+		for _, l := range agentDefs[n].links {
+			links = append(links, &SymlinkTask{Path: l.path, Target: l.target, Backup: true})
+		}
+	}
+	for _, t := range links {
+		c, err := check(ctx, im.env, t)
+		if err != nil {
+			stop(t.Path, err)
+			continue
+		}
+		if c.Status != Change {
+			continue
+		}
+		if old, err := os.Readlink(im.env.Path(t.Path)); err == nil {
+			if secretValue.MatchString(old) {
+				old = "another file"
+			}
+			im.effect("points the link %s to %s. Now it points to %s: that file stays, but later edits there do not reach the agent", t.Path, t.Target, old)
+		} else if exists(im.env.Path(t.Path)) {
+			im.effect("replaces %s with a link to %s (FAM saves a copy next to it)", t.Path, t.Target)
+		}
+	}
+	sec, err := environmentSection(im.env, &config.Spec{}, nil)
+	if err != nil {
+		stop("shell files", err)
+		return
+	}
+	var shell []string
+	for _, t := range sec.Tasks {
+		if b, ok := t.(*BlockTask); ok {
+			if c, err := check(ctx, im.env, b); err != nil {
+				stop(b.Path, err)
+			} else if c.Status == Change {
+				shell = append(shell, b.Path)
+			}
+		}
+	}
+	if len(shell) > 0 {
+		im.effect("adds a block that loads the FAM environment to %s", strings.Join(shell, ", "))
+	}
 }
 
 // withoutShared removes the shared text from the text of Claude: as the start of the text, or else
-// each section (a heading with its text) that is also in the shared text.
-func withoutShared(claude, shared string) string {
+// each section (a heading with its text) that is also in the shared text. starts is true when the
+// text of Claude starts with the shared text.
+func withoutShared(claude, shared string) (own string, starts bool) {
 	if rest, ok := strings.CutPrefix(claude, shared); ok && (rest == "" || rest[0] == '\n') {
-		return strings.Trim(rest, "\n")
+		return strings.Trim(rest, "\n"), true
 	}
 	have := map[string]bool{}
 	for _, s := range markdownSections(shared) {
 		have[s] = true
 	}
-	var own []string
+	var rest []string
 	for _, s := range markdownSections(claude) {
 		if !have[s] {
-			own = append(own, s)
+			rest = append(rest, s)
 		}
 	}
-	return strings.Join(own, "\n\n")
+	return strings.Join(rest, "\n\n"), false
 }
 
 // markdownSections splits a text before each heading that is not in a code block.
@@ -648,18 +836,15 @@ func templateText(text string) string {
 }
 
 // managed finds what another FAM project manages on this machine.
-func (im *importer) managed() error {
+func (im *importer) managed() {
 	m := &im.out.Managed
 	// Read only the first line: the next lines hold the secret values.
-	if f, err := os.Open(im.env.Home(secretsFile)); err == nil {
-		defer f.Close()
-		line, _ := bufio.NewReaderSize(f, 16).ReadString('\n')
-		m.Secrets = line == strings.SplitAfter(secrets.Header, "\n")[0]
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
+	head, err := readRegular(im.env.Home(secretsFile), int64(len(secrets.Header)))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		im.gap("~/"+secretsFile, "FAM cannot read its first line to see who wrote it: %s", cause(err))
 	}
+	m.Secrets = string(head) == secrets.Header
 	m.Found = m.Found || m.Secrets || len(m.Skills) > 0 || exists(im.env.Home(envFile))
-	return nil
 }
 
 func exists(p string) bool {

@@ -3,6 +3,7 @@ package project
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -25,11 +26,57 @@ func CheckEmpty(base string) error {
 	return nil
 }
 
-// Import writes the project that describes what FAM found on this machine.
+// Import writes the project that describes what FAM found on this machine. It makes the project in
+// a temporary folder, then creates each file in base only when no file has its name.
 func Import(base string, im *engine.Import) ([]string, error) {
+	tmp, err := os.MkdirTemp("", "fam-import-*")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(tmp)
+	written, err := importTree(tmp, im)
+	if err != nil {
+		return nil, err
+	}
 	if err := CheckEmpty(base); err != nil {
 		return nil, err
 	}
+	return written, filepath.WalkDir(tmp, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(tmp, p)
+		if err != nil {
+			return err
+		}
+		dst := filepath.Join(base, rel)
+		if d.IsDir() {
+			return os.MkdirAll(dst, 0o755)
+		}
+		fi, err := d.Info()
+		if err != nil {
+			return err
+		}
+		data, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		f, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, fi.Mode().Perm())
+		if errors.Is(err, fs.ErrExist) {
+			return fmt.Errorf("another program created %s during the import. FAM did not change it, so the project is not complete. Import into a new folder", dst)
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := f.Write(data); err != nil {
+			f.Close()
+			return err
+		}
+		return f.Close()
+	})
+}
+
+func importTree(base string, im *engine.Import) ([]string, error) {
 	files := []struct{ name, text string }{
 		{"config.pkl", importConfig(im)},
 		{"machines.pkl", strings.Replace(machinesPkl, `["cockpit"]`, fmt.Sprintf("[%q]", im.Machine), 1)},

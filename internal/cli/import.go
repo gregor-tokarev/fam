@@ -27,6 +27,7 @@ type importReport struct {
 	Skills       []string              `json:"skills"`
 	Instructions []string              `json:"instructions"`
 	Gaps         []engine.ImportGap    `json:"notImported"`
+	Effects      []string              `json:"firstApply"`
 	Managed      engine.ImportManaged  `json:"managed"`
 	Files        []string              `json:"files"`
 }
@@ -68,7 +69,7 @@ func importCmd(o *Options) *cobra.Command {
 			}
 			rep.Stop()
 			r := importReport{Base: o.Base, Machine: im.Machine, Agents: append([]string{}, im.Agents...), Bundles: append([]engine.ImportBundle{}, im.Bundles...),
-				Skills: []string{}, Instructions: []string{}, Gaps: append([]engine.ImportGap{}, im.Gaps...), Managed: im.Managed, Files: files}
+				Skills: []string{}, Instructions: []string{}, Gaps: append([]engine.ImportGap{}, im.Gaps...), Effects: append([]string{}, im.Effects...), Managed: im.Managed, Files: files}
 			for _, s := range im.Skills {
 				r.Skills = append(r.Skills, s.Name)
 			}
@@ -129,6 +130,12 @@ func writeImport(w io.Writer, r importReport) {
 	if len(wanted) > 0 {
 		fmt.Fprintf(w, "\nThe bundles want these secrets: %s. FAM read no values. See `secrets` in config.pkl.\n", joinNames(wanted))
 	}
+	if len(r.Effects) > 0 {
+		fmt.Fprintln(w, "\nThe first `fam apply` changes these things that you made:")
+		for _, e := range r.Effects {
+			fmt.Fprintf(w, "  It %s.\n", e)
+		}
+	}
 	if m := r.Managed; m.Found {
 		fmt.Fprintln(w, "\nWarning: another FAM project already manages this machine. Keep using that project:")
 		fmt.Fprintln(w, "  An apply of the new project replaces what the other project set up.")
@@ -139,6 +146,7 @@ func writeImport(w io.Writer, r importReport) {
 			fmt.Fprintln(w, "  An apply of the new project without `secrets` removes ~/.config/fam/secrets.env.")
 		}
 	}
+	fmt.Fprintln(w, "\nLook at the files before you publish or share this project: FAM finds only common forms of secrets.")
 	cd := ""
 	if cwd, err := os.Getwd(); err != nil || cwd != r.Base {
 		dir := r.Base
@@ -148,5 +156,5 @@ func writeImport(w io.Writer, r importReport) {
 		cd = "cd " + transport.Quote(dir) + " && "
 	}
 	fmt.Fprintf(w, "\nNext: %sfam check && fam plan\n", cd)
-	fmt.Fprintln(w, "The plan changes nothing. On a machine that is new to FAM, it lists the files that FAM adds for itself.")
+	fmt.Fprintln(w, "The plan changes nothing. It lists every change of an apply, also the files that FAM adds for itself.")
 }
