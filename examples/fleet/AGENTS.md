@@ -1,5 +1,5 @@
 <!-- fam:begin -->
-FAM project: the tools, skills, and agent instructions of a fleet of machines (FAM 0.23.9).
+FAM project: the tools, skills, and agent instructions of a fleet of machines (FAM 0.24.0).
 
 Where things go:
 - Every machine: `bundles` in `config.pkl`. Machines with a tag: `tags { ["gpu"] { bundles {...} } }` in `config.pkl`. One machine: `bundles` of its entry in `machines.pkl` (add `import "@fam/std.pkl"` there for std bundles).
@@ -8,7 +8,7 @@ Where things go:
 - Agents: `agents.pkl` with the keys `"claude"`, `"codex"`, `"antigravity"`, `"gemini"`, `"opencode"`. Settings: `["claude"] { settings { key = value } }`.
 - `instructions/AGENTS.md` goes to every agent on every machine. This file is only for this folder.
 - Skills: `new fam.AgentSkill { source }` tasks in bundles, so a bundle for every machine, a tag, or one machine selects them. `source` is a folder relative to the bundle file (with `SKILL.md`, front matter `name`, `description`), a GitHub repository URL (with `path` and `ref`), a `/tree/<ref>/<folder>` URL, a `.tar.gz` or `.zip` URL, or a `.md` URL.
-- Secrets: `KEY=value` lines in the file of `secrets` in `config.pkl`, or an Infisical folder (`secrets { infisical { projectId; environment } }`). Bundles name theirs in `requiredSecrets`. Never print values.
+- Secrets: `KEY=value` lines in the file of `secrets` in `config.pkl`, or an Infisical folder (`secrets { infisical { projectId; environment } }`), a command that prints `KEY="value"` lines (`secrets { command { "sops"; "decrypt"; "secrets.env" } }`), or variables of `fam` (`secrets { environment { "NAME" } }`). Bundles name theirs in `requiredSecrets`. Never print values.
 
 Bundles:
 - Standard: `std.<group>.<name>()`. Find with `fam std list`. Details and secrets: `fam std show <group>.<name>`.
@@ -25,7 +25,7 @@ Bundles:
   }
   ```
 - Other tasks in `@fam/tasks.pkl`: `Merge`, `Symlink`, `GitHubRelease`, `Service`, `Linger`, `Script`.
-- Uninstall: keep the entry as `new { bundle = std.networking.cloudflared(); state = "absent" }`. A deleted line stays installed.
+- Uninstall: keep the entry as `new { bundle = std.networking.cloudflared(); state = "absent" }`. A deleted line removes only what FAM made.
 
 Commands: `fam check` after each edit (no network). `fam plan` is read only. Do not run `fam apply` unless the user asks. `fam doctor` for setup and editor problems. After `fam migrate`, restart the editor language server.
 <!-- fam:end -->
