@@ -429,7 +429,7 @@ On Linux, FAM detects glibc or musl from the machine. On musl, `assets` uses `li
 | Claude Code | `curl -fsSL https://claude.ai/install.sh \| bash` | `claude update` | `bash -s <version>`, then `claude install <version>` | `~/.claude/settings.json` (JSON merge) |
 | Codex | `curl -fsSL https://chatgpt.com/codex/install.sh \| CODEX_NON_INTERACTIVE=1 sh` | the install command again | `sh -s -- --release <version>` | `~/.codex/config.toml` (TOML merge) |
 | Antigravity CLI (`agy`) | `curl -fsSL https://antigravity.google/cli/install.sh \| bash` | `agy update`, or `brew upgrade --cask antigravity-cli` for the Homebrew cask | none: `version` is an error | `~/.gemini/antigravity-cli/settings.json` (JSON merge) |
-| Gemini CLI | `npm install -g @google/gemini-cli@latest` | the install command again, or `brew upgrade` for Homebrew | `npm install -g @google/gemini-cli@<version>` | `~/.gemini/settings.json` (JSON merge) |
+| Gemini CLI | `npm install -g @google/gemini-cli@latest` | the install command again | `npm install -g @google/gemini-cli@<version>` | `~/.gemini/settings.json` (JSON merge) |
 | OpenCode | `curl -fsSL https://opencode.ai/v2/install \| bash -s -- --no-modify-path` | `opencode upgrade` | `--version <version>` of the installer, then `opencode upgrade <version>` | `~/.config/opencode/opencode.json` (JSON merge) |
 
 Sources: https://code.claude.com/docs/en/setup, https://developers.openai.com/codex/cli, https://antigravity.google/product/antigravity-cli, https://github.com/google-gemini/gemini-cli, and https://opencode.ai/docs/. Claude Code, Codex, and the Antigravity CLI install into `~/.local/bin`. Gemini CLI installs into the global folder of npm. OpenCode installs into `~/.opencode/bin`, and FAM adds this folder to `PATH`.

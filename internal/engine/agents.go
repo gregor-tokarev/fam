@@ -24,8 +24,7 @@ import (
 // antigravity-cli`. The installer gives only the latest version, so FAM cannot pin one.
 //
 // Gemini CLI: https://github.com/google-gemini/gemini-cli — `npm install -g @google/gemini-cli`
-// (Node.js 20 or later), the same command with a version updates or pins it. Homebrew:
-// `brew upgrade gemini-cli`.
+// (Node.js 20 or later), the same command with a version updates or pins it.
 //
 // OpenCode: https://opencode.ai/docs/ — installer into ~/.opencode/bin, `--version <version>` pins
 // it. `opencode upgrade [version]` finds the install method itself (installer, npm, Homebrew, …).
@@ -188,17 +187,8 @@ fi`
 		format:       "json",
 		afterBundles: true,
 		install:      geminiInstall,
-		update: func(v string) string {
-			if v != "" {
-				return geminiInstall(v)
-			}
-			return installMethod("gemini") + `
-case "$m" in
-  formula) brew upgrade "$formula" ;;
-  *) ` + geminiInstall("") + ` ;;
-esac`
-		},
-		versionCmd: "gemini --version",
+		update:       geminiInstall,
+		versionCmd:   "gemini --version",
 		// Gemini CLI reads only GEMINI.md by default, and it writes its memories to the first name.
 		// With AGENTS.md as the second name, it reads the link that the Antigravity CLI also uses,
 		// and it never writes to the instructions of the fleet.
