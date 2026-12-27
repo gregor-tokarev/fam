@@ -20,8 +20,8 @@ type Known struct {
 }
 
 // Redactor replaces secret values in text. The method depends on where the text comes from:
-// String for text that a machine or a script can write, Detail for the detail of a task, and
-// Name for text from the config.
+// String for text that a machine or a script can write, Detail for a detail or a label, and
+// Name for the name of a task.
 type Redactor struct {
 	r      *strings.Replacer
 	values []string // The longest first.
@@ -71,9 +71,10 @@ func (r *Redactor) String(s string) string {
 	return r.r.Replace(s)
 }
 
-// Detail hides the secret values in the detail of a task, which can hold a line of script
-// output. A known path stays readable when a secret is only a part of it, for example the user
-// name in the home directory. A secret that is the full path is hidden.
+// Detail hides the secret values in text that can hold a line of a script or of its output: the
+// detail of a task, the name of a check, and labels. A known path stays readable when a secret
+// is only a part of it, for example the user name in the home directory. A secret that is the
+// full path is hidden.
 func (r *Redactor) Detail(s string) string {
 	if r == nil || r.r == nil {
 		return s
@@ -81,8 +82,8 @@ func (r *Redactor) Detail(s string) string {
 	return r.replace(s, spans(s, r.known.Paths), false)
 }
 
-// Name hides the secret values in text from the config, for example the name of a task. The
-// config can read a secret from a file or the environment. The known paths and names stay.
+// Name hides the secret values in the name of a task or a unit: the config can read a secret
+// from a file or the environment. The known paths and names stay.
 func (r *Redactor) Name(s string) string {
 	if r == nil || r.r == nil {
 		return s
@@ -128,7 +129,7 @@ next:
 func spans(s string, texts []string) []span {
 	var out []span
 	for _, t := range texts {
-		if len(t) < 2 {
+		if t == "" {
 			continue
 		}
 		for i := 0; ; {
@@ -168,14 +169,18 @@ func Redact(run *Run, rd *Redactor) {
 			if t.Kind == "linger" {
 				detail = rd.Name // It names the user, and has no script output.
 			}
-			t.Name, t.Detail, t.Error = rd.Name(t.Name), detail(t.Detail), rd.String(t.Error)
+			if t.Kind != "bundle" { // The name of a skipped bundle.
+				t.Name = rd.Name(t.Name)
+			}
+			t.Detail, t.Error = detail(t.Detail), rd.String(t.Error)
 		}
 		for j := range m.Restarts {
 			m.Restarts[j].Unit, m.Restarts[j].Error = rd.Name(m.Restarts[j].Unit), rd.String(m.Restarts[j].Error)
 		}
 		for j := range m.Verify {
 			v := &m.Verify[j]
-			v.Name, v.Output = rd.Name(v.Name), rd.String(v.Output)
+			// A check without a name has a line of its script as the name.
+			v.Name, v.Output = rd.Detail(v.Name), rd.String(v.Output)
 		}
 	}
 }

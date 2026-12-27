@@ -203,13 +203,13 @@ A secret can have the same value as normal text, for example the user name. What
 | Text | Secret values |
 |---|---|
 | Script output, errors, and the commands, output, and errors in the run log | FAM hides every match, also inside a path. |
-| Task details (one can be a line of script output) | FAM hides every match, except a part of the home directory or of the project base. |
-| Task names, verify names, and units | As task details. The user, hostname, address, and name of a machine also stay readable. |
+| Task details, verify names, and the labels in the progress and the run log (each can hold a line of a script or its output) | FAM hides every match, except a part of the home directory or of the project base. |
+| Task names and units | As task details. The user, hostname, address, and name of a machine also stay readable. |
 | The path of the run log, the facts, machine names, SSH targets, tags, and bundle names | FAM shows them as they are. |
 
 A value that starts in the home directory and is longer than it, for example `me/key.json` in `/home/me/key.json`, is hidden everywhere in the first three rows.
 
-`fam check`, `fam plan`, and `fam apply` warn when the value of a secret is the same as a public fact of a machine: its name, user, address, home, hostname, system, or a tag. `fam check` knows only the facts in the config and the facts of the cockpit. The warning names the secret, not the fact. Such a value is usually not a secret: move it to the `env` of a bundle. If it is a secret, for example a password that is the user name, change it.
+`fam check`, `fam plan`, and `fam apply` warn when the value of a secret is the same as a public fact of a machine: its name, user, address, home, hostname, shell, system, or a tag. `fam check` knows only the facts in the config and the facts of the cockpit. The warning names the secret, not the fact. Such a value is usually not a secret: move it to the `env` of a bundle. If it is a secret, for example a password that is the user name, change it.
 
 ### Infisical
 

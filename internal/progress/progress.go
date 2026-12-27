@@ -192,7 +192,7 @@ func (m *Machine) Stage(stage string) {
 	m.begin()
 	m.stage, m.task, m.logged = stage, "", false
 	if !m.r.live {
-		m.r.plain(m.name + ": " + m.r.redactor.Name(stage))
+		m.r.plain(m.name + ": " + m.r.redactor.Detail(stage))
 	}
 }
 
@@ -277,13 +277,13 @@ func (r *Reporter) logSlow() {
 
 // progress is the stage, the counter, and the task of the machine.
 func (m *Machine) progress() string {
-	s := m.r.redactor.Name(m.stage)
+	s := m.r.redactor.Detail(m.stage)
 	// Steps that run at the same time report only the count, without a task name.
 	if m.total > 0 && m.stage == m.count && (m.task != "" || m.index > 0) {
 		s += fmt.Sprintf(" %d/%d", m.index, m.total)
 	}
 	if m.task != "" {
-		s += ": " + m.r.redactor.Name(m.task)
+		s += ": " + m.r.redactor.Detail(m.task)
 	}
 	return s
 }

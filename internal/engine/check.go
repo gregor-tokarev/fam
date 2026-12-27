@@ -65,16 +65,17 @@ func CheckProject(ctx context.Context, project *Project) (result CheckResult) {
 		if err == nil {
 			return
 		}
-		p := Problem{Severity: severity, File: file, Message: redactor.Detail(err.Error())}
+		p := Problem{Severity: severity, File: file, Message: redactor.String(err.Error())}
 		var ee *config.EvalError
 		if errors.As(err, &ee) {
 			p.File = ee.Path
-			p.Pkl = redactor.Detail(ee.Err.Error())
+			p.Pkl = redactor.String(ee.Err.Error())
 			if m := pklPosition.FindStringSubmatch(ee.Err.Error()); len(m) > 0 {
 				p.File = m[2]
 				if u, e := url.Parse(p.File); e == nil && u.Scheme == "file" {
 					p.File = u.Path
 				}
+				p.File = redactor.Detail(p.File)
 				p.Line, _ = strconv.Atoi(m[1])
 			}
 			// Keep the complete Pkl diagnostic separately and preserve its message in text output.
@@ -255,7 +256,7 @@ func missingSecrets(spec *config.Spec, list []secrets.Secret) []string {
 func publicFacts(m config.Machine, f *facts.Facts) []string {
 	out := append([]string{m.Name, m.User, m.Address, m.Target()}, m.Tags...)
 	if f != nil {
-		out = append(out, f.User, f.Home, f.Hostname, f.OS, f.Distro, f.DistroVersion, f.Arch)
+		out = append(out, f.User, f.Home, f.Hostname, f.OS, f.Distro, f.DistroVersion, f.Arch, f.Libc, f.Init, f.Shell)
 	}
 	return out
 }

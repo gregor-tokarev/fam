@@ -95,7 +95,7 @@ func (l *Log) flush() {
 	for _, v := range l.entries {
 		if e, ok := v.(entry); ok {
 			rd := l.rd.String
-			e.Label, e.Script, e.Stdout, e.Stderr, e.Error = l.rd.Name(e.Label), rd(e.Script), rd(e.Stdout), rd(e.Stderr), rd(e.Error)
+			e.Label, e.Script, e.Stdout, e.Stderr, e.Error = l.rd.Detail(e.Label), rd(e.Script), rd(e.Stdout), rd(e.Stderr), rd(e.Error)
 			v = e
 		}
 		b, err := json.Marshal(v)
