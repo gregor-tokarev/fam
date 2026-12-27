@@ -54,7 +54,11 @@ func Load(path, base string) ([]Secret, error) {
 	if err != nil {
 		return nil, err
 	}
-	return Parse(data)
+	list, err := Parse(data)
+	if err != nil {
+		return nil, fmt.Errorf("secrets file %w", err)
+	}
+	return list, nil
 }
 
 func inside(p, base string) bool {
@@ -89,18 +93,19 @@ func Parse(data []byte) ([]Secret, error) {
 		trimmed = strings.TrimPrefix(trimmed, "export ")
 		name, value, ok := strings.Cut(trimmed, "=")
 		if !ok {
-			return nil, fmt.Errorf("secrets file line %d: no `=`. Use NAME=value", lineNo)
+			return nil, fmt.Errorf("line %d: no `=`. Use NAME=value", lineNo)
 		}
 		name = strings.TrimSpace(name)
 		if !nameRe.MatchString(name) {
-			return nil, fmt.Errorf("secrets file line %d: %q is not a valid variable name", lineNo, name)
+			// Do not show the name: in a value over more than one line, this is a part of the value.
+			return nil, fmt.Errorf("line %d: the text before `=` is not a valid variable name", lineNo)
 		}
 		v, err := unquote(value)
 		if err != nil {
-			return nil, fmt.Errorf("secrets file line %d: the value of %s %v. FAM cannot write it safely", lineNo, name, err)
+			return nil, fmt.Errorf("line %d: the value of %s %v. FAM cannot write it safely", lineNo, name, err)
 		}
 		if !SafeValue(v) {
-			return nil, fmt.Errorf("secrets file line %d: the value of %s contains a control character or a new line. FAM cannot write it safely", lineNo, name)
+			return nil, fmt.Errorf("line %d: the value of %s contains a control character or a new line. FAM cannot write it safely", lineNo, name)
 		}
 		if i, ok := seen[name]; ok {
 			out[i].Value = v

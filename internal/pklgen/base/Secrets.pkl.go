@@ -3,7 +3,8 @@ package base
 
 // How FAM gives secrets to the machines.
 //
-// The secrets come from one source: a file on the cockpit (`file`) or Infisical (`infisical`).
+// The secrets come from one source: a file on the cockpit (`file`), Infisical (`infisical`),
+// the output of a command (`command`), or environment variables (`environment`).
 // Set exactly one of them.
 type Secrets struct {
 	// The delivery method. Version 0 supports only `"copy-file"`.
@@ -15,7 +16,7 @@ type Secrets struct {
 	// The secrets file on the cockpit, with one `NAME=value` line for each secret.
 	//
 	// The file must have mode `0600` and must not be inside the project base directory.
-	// Keep it `null` when the secrets come from [infisical].
+	// Keep it `null` when the secrets come from another source.
 	File *string `pkl:"file"`
 
 	// Read the secrets from Infisical instead of a file.
@@ -30,4 +31,31 @@ type Secrets struct {
 	// }
 	// ```
 	Infisical *Infisical `pkl:"infisical"`
+
+	// Read the secrets from the output of a command on the cockpit, for example the CLI of
+	// 1Password, Doppler, or sops. The command prints the lines of a secrets file: `NAME=value`.
+	//
+	// ```
+	// secrets {
+	//   command { "sops"; "decrypt"; "secrets.env" }
+	// }
+	// ```
+	//
+	// The first element is the program, and each other element is one argument. FAM uses no shell,
+	// so `~`, `$NAME`, and `|` have no meaning. The command runs in the project base directory,
+	// cannot ask for input, and must end in 60 seconds. Never put a secret into an argument.
+	// FAM runs it once for each plan, apply, and verify, and keeps no cache.
+	// `fam check` does not run it.
+	Command *[]string `pkl:"command"`
+
+	// Read the secrets from the environment of `fam`, for example in CI: the names of the variables.
+	//
+	// ```
+	// secrets {
+	//   environment { "GH_TOKEN"; "OPENAI_API_KEY" }
+	// }
+	// ```
+	//
+	// Plan, apply, and verify stop when a variable is not set or is empty.
+	Environment *[]string `pkl:"environment"`
 }

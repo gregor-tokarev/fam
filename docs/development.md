@@ -9,6 +9,7 @@
 | `internal/pklgen` | Go structs generated from the schema. Do not edit. |
 | `internal/pklbin` | Download and cache of the pinned `pkl` binary. |
 | `internal/project` | `fam new`, `fam migrate`, and the embedded project guide in `guide.md`. Only `{{version}}` is substituted. |
+| `internal/secrets` | The secrets file format, and the `file`, `command`, and `environment` sources. |
 | `internal/infisical` | The Infisical client, its cache, and the mock server (`internal/infisical/mock`, served by `cmd/infisical-mock`). |
 | `internal/engine/check.go` | Static project validation through the config validators and task builders. It uses the embedded package and cached dependencies. It blocks network reads. |
 | `internal/stdlib` | Catalogue reflection, selected bundle evaluation, and generated documentation. |

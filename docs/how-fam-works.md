@@ -62,7 +62,7 @@ The guide explains project edits, bundle discovery, validation, and when to use 
 
 `fam plan`, `fam apply`, and `fam verify` do these steps:
 
-1. **Validate.** FAM puts its `fam` package into the Pkl cache and checks the version that `PklProject.deps.json` pins (see [The fam package](#the-fam-package)), and that the project has the directories that the config needs. It evaluates only the `machines` mapping and `secrets` (Pkl is lazy, so nothing that depends on the facts of a machine), checks that at most one machine is the cockpit, and reads the secrets from the file or from Infisical.
+1. **Validate.** FAM puts its `fam` package into the Pkl cache and checks the version that `PklProject.deps.json` pins (see [The fam package](#the-fam-package)), and that the project has the directories that the config needs. It evaluates only the `machines` mapping and `secrets` (Pkl is lazy, so nothing that depends on the facts of a machine), checks that at most one machine is the cockpit, and reads the secrets from their source (see [Secrets](#secrets)).
 2. **Collect facts.** FAM runs one shell script on each machine: over SSH for workers, locally for the cockpit. Machines run in parallel. `--serial` runs them one at a time. Use `--serial` when two machine entries are the same host and their tasks change the same files: a machine can use the result of a check from before another machine changed such a file. FAM stops on a Windows machine.
 3. **Evaluate.** FAM evaluates the full config for each machine, with the facts of that machine as the Pkl properties `fam.<name>`, and checks the rules that Pkl cannot check: bundle names and scripts with a check.
 4. **Plan.** FAM runs the check of every task. A check changes nothing, so FAM runs up to 8 checks of a machine at the same time over the one SSH connection. The result keeps the order of the tasks. A check must not depend on another check: do not use a lock, a fixed port, or a file that only one check at a time can use.
@@ -185,7 +185,7 @@ For a GitHub skill, the cockpit downloads the repository archive from `codeload.
 
 ## Secrets
 
-The secrets come from one source: a file on the cockpit (`file`) or a folder of an Infisical project (`infisical`). FAM writes them into the same `~/.config/fam/secrets.env` on each machine.
+The secrets come from one source: a file on the cockpit (`file`), a folder of an Infisical project (`infisical`), the output of a command (`command`), or environment variables (`environment`). FAM writes them into the same `~/.config/fam/secrets.env` on each machine.
 
 ### Secrets file
 
@@ -251,6 +251,72 @@ FAM keeps the answers of Infisical in `<user cache dir>/fam/infisical/`: a direc
 The output hides the client secret, the token, and the access token like the secret values. An error never shows the text of an Infisical answer: a proxy or a server can put anything into it. FAM shows the HTTP status and its own message, for example "Infisical has no such project, environment, or folder" for HTTP 404. The `siteUrl` must not contain a user name or a password.
 
 On the cockpit, the credentials file must not be `~/.config/fam/secrets.env`, because apply writes that file.
+
+### Command: 1Password, Doppler, sops
+
+FAM can run a command on the cockpit that prints the lines of a [secrets file](#secrets-file). So each store with a command line tool can be the source:
+
+```pkl
+secrets {
+  command { "sops"; "decrypt"; "secrets.env" }
+}
+```
+
+The first element is the program, and each other element is one argument. FAM uses no shell, so `~`, `$NAME`, and `|` have no meaning. The command runs in the project base directory, with the environment of `fam`. It cannot ask for input: sign in before you run FAM. Never put a secret or a token into an argument: `config.pkl` is in Git, and other users of the cockpit can see the arguments of a process.
+
+- **When it runs.** `fam plan`, `fam apply`, and `fam verify` run the command once. FAM keeps no cache, so `--refresh-secrets` changes nothing.
+- **Failures.** FAM stops when the command exits with a code other than `0`, runs for more than 60 seconds, prints a line that is not `NAME=value`, or prints no secrets. The error shows the program, the exit code, or the line number. It never shows the arguments, stdout, or stderr. Run the command yourself in the project folder to see its error.
+- **`fam check`** does not run the command, because the command can use the network. So it cannot compare the required secret names. It shows a warning when a bundle has required secrets. `fam plan` compares them.
+
+**1Password.** Put a template with [secret references](https://www.1password.dev/cli/secrets-template-syntax/) into the project, for example `secrets.env.tpl`. It has no secret values, so it can go into Git. Do not put the references in quotes: `op` inserts each value as it is, and a quote in the value would end the quoted text.
+
+```sh
+GH_TOKEN={{ op://fleet/github/token }}
+OPENAI_API_KEY={{ op://fleet/openai/key }}
+```
+
+```pkl
+secrets { command { "op"; "inject"; "-i"; "secrets.env.tpl" } }
+```
+
+Sign in with the 1Password app or `op signin`, or set `OP_SERVICE_ACCOUNT_TOKEN`.
+
+**Doppler.** Run `doppler login` once, or set `DOPPLER_TOKEN`:
+
+```pkl
+secrets {
+  command {
+    "doppler"; "secrets"; "download"; "--no-file"; "--no-fallback"; "--format"; "env"
+    "--project"; "fleet"; "--config"; "prd"
+  }
+}
+```
+
+Without `--no-fallback`, `doppler` saves an encrypted copy on the cockpit and uses it when Doppler does not answer. Doppler also sends `DOPPLER_PROJECT`, `DOPPLER_CONFIG`, and `DOPPLER_ENVIRONMENT`. They go to the machines like the other secrets, and FAM hides their values in the output, also when such a value is a common word.
+
+**sops.** Encrypt a `NAME=value` file. The encrypted file can go into the project and into Git:
+
+```sh
+sops encrypt --age <public key> ~/plain.env > secrets.env
+```
+
+```pkl
+secrets { command { "sops"; "decrypt"; "secrets.env" } }
+```
+
+`sops` finds the private key itself, for example in `~/.config/sops/age/keys.txt` on Linux, or with `SOPS_AGE_KEY_FILE`. The name of the encrypted file must end in `.env`. `sops` prints a new line in a value as `\n`, and without quotes FAM keeps these two characters.
+
+### Environment variables
+
+In CI, the secrets are often already in the environment of `fam`. List their names:
+
+```pkl
+secrets {
+  environment { "GH_TOKEN"; "OPENAI_API_KEY" }
+}
+```
+
+FAM reads only these variables. `fam plan`, `fam apply`, and `fam verify` stop when a variable is not set or is empty (CI systems often set an unknown secret to an empty value), and name all of them. `fam check` needs no values: it compares the listed names with the required secret names. There is no cache.
 
 ### Required secrets
 

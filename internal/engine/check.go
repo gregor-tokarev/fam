@@ -130,10 +130,12 @@ func CheckProject(ctx context.Context, project *Project) (result CheckResult) {
 	add("error", "", checkProject(project))
 	var list []secrets.Secret
 	secretsOK := err == nil
+	secretsUnknown := false
 	if err != nil {
 		add("error", project.ConfigPath, err)
 	} else if sec != nil {
-		// Check never calls Infisical: it uses the cache of the last plan or apply.
+		// Check never calls Infisical: it uses the cache of the last plan or apply. It never runs
+		// the secrets command either.
 		src, err := loadSecrets(ctx, sec, project.Base, false, true)
 		redactor = output.NewRedactor(src.values(), known)
 		list = src.List
@@ -141,6 +143,8 @@ func CheckProject(ctx context.Context, project *Project) (result CheckResult) {
 		switch {
 		case errors.Is(err, infisical.ErrNoCache):
 			add("warning", project.ConfigPath, fmt.Errorf("%v. Check does not call Infisical, so it does not compare the required secret names. Run `fam plan` once", err))
+		case errors.Is(err, errCommandOffline):
+			secretsUnknown = true
 		case err != nil:
 			add("error", sourceFile(sec, project.ConfigPath), err)
 		}
@@ -162,6 +166,8 @@ func CheckProject(ctx context.Context, project *Project) (result CheckResult) {
 	type evalOut struct {
 		errs    []error
 		bundles []shown
+		// needsSecrets is true when a bundle needs a secret and check does not know the names.
+		needsSecrets bool
 	}
 	outs := make([]evalOut, len(jobs))
 	var wg sync.WaitGroup
@@ -207,6 +213,7 @@ func CheckProject(ctx context.Context, project *Project) (result CheckResult) {
 					errs = append(errs, errors.New(message))
 				}
 			}
+			outs[idx].needsSecrets = secretsUnknown && len(missingSecrets(spec, nil)) > 0
 			env := &Env{Facts: jf, Machine: job.m, Project: project, Secrets: list}
 			if _, _, err := buildSections(ctx, env, spec, true); err != nil {
 				errs = append(errs, err)
@@ -235,6 +242,9 @@ func CheckProject(ctx context.Context, project *Project) (result CheckResult) {
 		addProblem(Problem{Severity: "warning", File: project.ConfigPath, Message: message})
 	}
 	for _, o := range outs {
+		if o.needsSecrets {
+			add("warning", project.ConfigPath, fmt.Errorf("%w, so it does not compare the required secret names. `fam plan` compares them", errCommandOffline))
+		}
 		for _, err := range o.errs {
 			add("error", project.ConfigPath, err)
 		}

@@ -1,4 +1,4 @@
-# FAM Infisical, Templates, Conflicts, and Operations
+# FAM Secret Sources, Templates, Conflicts, and Operations
 
 ## Infisical (`config.pkl`)
 
@@ -15,6 +15,24 @@ secrets {
 ```
 - `credentials`: mode `0600`, outside `--base`, not `~/.config/fam/secrets.env`. Vars: `INFISICAL_UNIVERSAL_AUTH_CLIENT_ID` + `INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET`, or `INFISICAL_TOKEN`.
 - `fam check` reads cache only (never calls Infisical, warns if uncached -> run `fam plan`). `--refresh-secrets` bypasses cache. 5xx/429/network falls back to cache with warning. 4xx stops.
+
+## Command and Environment Secrets (`config.pkl`)
+
+Set exactly one source. `command` prints `NAME=value` lines. One element for each argument, no shell (`~`, `$X`, `|` do nothing), runs in `--base`, no input, 60 s limit. Never put a secret in an argument.
+
+```pkl
+// 1Password. secrets.env.tpl has lines like GH_TOKEN={{ op://vault/item/field }} (no quotes, safe in Git)
+secrets { command { "op"; "inject"; "-i"; "secrets.env.tpl" } }
+// Doppler
+secrets { command { "doppler"; "secrets"; "download"; "--no-file"; "--no-fallback"; "--format"; "env"; "--project"; "p"; "--config"; "prd" } }
+// sops. Encrypt: sops encrypt --age <public key> ~/plain.env > secrets.env (encrypted, safe in Git)
+secrets { command { "sops"; "decrypt"; "secrets.env" } }
+// CI: names of variables in the environment of fam
+secrets { environment { "GH_TOKEN"; "OPENAI_API_KEY" } }
+```
+- Sign in first: `op signin` or `OP_SERVICE_ACCOUNT_TOKEN`; `doppler login` or `DOPPLER_TOKEN`; the age key in `~/.config/sops/age/keys.txt` or `SOPS_AGE_KEY_FILE`.
+- No cache, `--refresh-secrets` does nothing. A failure shows the exit code or line number, never the output: ask the user to run the command.
+- `fam check` never runs the command (warns when bundles have `requiredSecrets`, `fam plan` compares them). For `environment` it compares the names and needs no values.
 
 ## Instruction Templates (`instructions/`)
 

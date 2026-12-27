@@ -1,6 +1,6 @@
 ---
 name: fam
-description: Create, modify, and operate FAM (Fleet Agent Manager) Pkl projects on Linux and macOS fleets. Use for fam CLI commands, std bundles, machines, tags, custom bundles, agents, skills, instructions, and file or Infisical secrets.
+description: Create, modify, and operate FAM (Fleet Agent Manager) Pkl projects on Linux and macOS fleets. Use for fam CLI commands, std bundles, machines, tags, custom bundles, agents, skills, instructions, and secrets from a file, Infisical, 1Password, Doppler, sops, or environment variables.
 ---
 
 # FAM
@@ -22,7 +22,7 @@ Manage Linux and macOS tools, env, secrets, skills, and instructions over SSH fr
 - `agents.pkl` (`amends "@fam/Agents.pkl"`): `agents { ["claude"] { version = "2.1.0"; settings { autoMemoryEnabled = false } }; ["codex"] {}; ["antigravity"] {} }`. Never pin `version` on `"antigravity"`.
 - Instructions: `instructions/AGENTS.md` (all) + optional `instructions/CLAUDE.md` (Claude). Never put fleet rules in root `AGENTS.md`. Read `references/advanced.md` before Go template vars.
 - Skills: only `new fam.AgentSkill { source }` in a bundle (relative dir with `SKILL.md` `name` + `description`, or GitHub/archive/`.md` URL, no `~` or `sudo`).
-- Secrets: `secrets { file = "/abs/path.env" }` OR `infisical` (never both). Mode `0600`, outside `--base`, never `~/.config/fam/secrets.env` on cockpit. Never print values.
+- Secrets: exactly one of `secrets { file = "/abs/path.env" }`, `infisical`, `command` (1Password, Doppler, sops), `environment` (CI). File: mode `0600`, outside `--base`, never `~/.config/fam/secrets.env` on cockpit. Never print values.
 
 ## Custom Bundle (`bundles/<name>.pkl`, load via `import("bundles/<name>.pkl")`)
 
@@ -40,4 +40,4 @@ verify { new { event = "fresh_shell"; script = "x" } }
 ## References (read ONLY when needed)
 
 - `references/tasks.md`: `Merge`, `Symlink`, `Package`, `GitHubRelease`, `Service`, `Linger`, `Script` (`check` codes, `uninstall {}`), `facts.pkl`, `supported`, `restarts`.
-- `references/advanced.md`: `secrets.infisical`, Go template vars, conflicts (unmanaged skills/binaries, legacy `skills/`, `~/.gemini/config/skills`), Arch/Alpine Bash, logs.
+- `references/advanced.md`: `secrets.infisical`, `secrets.command` recipes, `secrets.environment`, Go template vars, conflicts (unmanaged skills/binaries, legacy `skills/`, `~/.gemini/config/skills`), Arch/Alpine Bash, logs.
