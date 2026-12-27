@@ -1026,6 +1026,10 @@ func applyTask(ctx context.Context, env *Env, t Task, pre *checked) (st Status, 
 	}
 	env.markChanging(ctx)
 	detail, err = t.Apply(ctx, env)
+	var ce *CheckError
+	if errors.As(err, &ce) && ce.Conflict {
+		return Conflict, "", err, touchNone // Apply stopped before it wrote anything.
+	}
 	if err != nil {
 		return Failed, c.Detail, err, touchApply
 	}

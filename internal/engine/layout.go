@@ -134,13 +134,12 @@ func (l *layout) run(ctx context.Context, env *Env) {
 
 // layoutProblem returns a conflict when FAM cannot create a missing path, because something above it
 // is not a folder, or when a link would replace its own target, because the folder of one is a link
-// to the folder of the other (for example ~/.claude to ~/.agents).
+// to the folder of the other (for example ~/.claude to ~/.agents). The folders can change after this
+// answer, so the write of a link looks again.
 func (e *Env) layoutProblem(ctx context.Context, t layoutTask) error {
 	p, _ := t.layoutPath(e)
 	l := e.layouts[p.sudo]
-	// A change of FAM can make two folders the same: a link that runs alone looks again.
-	link := p.target != "" && path.Base(p.path) == path.Base(p.target)
-	if _, ok := l.lookup(p); !ok || link && e.changed.Load() {
+	if _, ok := l.lookup(p); !ok {
 		l = newLayout(e, []Section{{Tasks: []Task{t.(Task)}}}, p.sudo)
 	}
 	n, ok := l.lookup(p)
@@ -155,9 +154,14 @@ func (e *Env) layoutProblem(ctx context.Context, t layoutTask) error {
 		return conflict(fmt.Sprintf("%s is not a folder and does not lead to one. FAM needs a folder there. Replace or remove it", bad))
 	}
 	if l.same[n] {
-		return conflict(fmt.Sprintf("%s and %s are the same folder, because one is a link to the other. FAM needs %s as a link to %s. Make them two separate folders", path.Dir(p.path), path.Dir(p.target), p.path, p.target))
+		return sameFolderConflict(p.path, p.target)
 	}
 	return nil
+}
+
+// sameFolderConflict is the error of a link that would replace its own target.
+func sameFolderConflict(p, target string) error {
+	return conflict(fmt.Sprintf("%s and %s are the same folder, because one is a link to the other. FAM needs %s as a link to %s. Make them two separate folders", path.Dir(p), path.Dir(target), p, target))
 }
 
 // setLayouts prepares the scripts for the tasks of a machine.
