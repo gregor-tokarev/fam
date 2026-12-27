@@ -409,7 +409,7 @@ var secretText = regexp.MustCompile(`(?im)authorization["']?[ \t]*[:=][ \t]*["']
 	`|[a-z][a-z0-9+.-]*://[^\s/:@]*:([^\s/@]+)@`)
 
 // secretWord matches forms that are also normal text or code. They count only with a digit.
-var secretWord = regexp.MustCompile(`(?i)(?:` + secretName + `[ \t]*[:=][ \t]*|\b(?:bearer|basic)[ \t]+)([A-Za-z0-9+/_.~=-]{8,})`)
+var secretWord = regexp.MustCompile(`(?i)(?:` + secretName + `["']?[ \t]*[:=][ \t]*|\b(?:bearer|basic)[ \t]+)(?:"([^"\n]{8,})"|'([^'\n]{8,})'|([A-Za-z0-9+/_.~=-]{8,}))`)
 
 const secretName = `(?:token|secret|passw(?:or)?d|api_?key|access_?key|private_?key|credentials?)`
 
@@ -428,7 +428,7 @@ func hasSecret(data []byte) bool {
 		}
 	}
 	for _, m := range secretWord.FindAllSubmatch(data, -1) {
-		if !placeholder.Match(m[1]) && bytes.ContainsAny(m[1], "0123456789") {
+		if v := bytes.Join(m[1:], nil); !placeholder.Match(v) && bytes.ContainsAny(v, "0123456789") {
 			return true
 		}
 	}
