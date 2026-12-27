@@ -6,6 +6,28 @@ Use these commands from a project folder. Set `--base <folder>` to select anothe
 Set `--config <file>` to select another entrypoint inside that project.
 `--json` and `--toon` select structured output for the commands below.
 
+### Start from a machine that is already set up
+
+`fam import [folder]` reads this machine and writes a new project that describes it. The folder must be empty or missing.
+It changes no tool, skill, or instruction file. Like `fam plan`, it fills the caches of FAM (the `fam` package, `pkl`, and skills from GitHub).
+
+FAM uses the checks of its own tasks to find things, so what it writes is what `fam plan` finds:
+
+| Found | Written | Rule |
+|---|---|---|
+| Agent CLIs | `agents.pkl` | The program is on the machine, and the links of the agent do not conflict. |
+| Standard bundles | `config.pkl` | Each task of the bundle is satisfied, and its skills are on the machine. For an npm package, FAM also asks Vite+ and Bun, and adds `withManager`. |
+| Skills | `skills/` and `bundles/my-skills.pkl` | A folder in `~/.agents/skills` or `~/.claude/skills` that no FAM project manages. |
+| Instructions | `instructions/` | The text of `~/.codex/AGENTS.md` (or `~/.agents/AGENTS.md`) is shared. `CLAUDE.md` gets only the text that is not shared. |
+| The machine | `machines.pkl` | The cockpit, with its host name. |
+
+The report lists what FAM saw and did not write, with the reason. For example: a tool that another package manager installed, a skill with a link or a Git checkout, or two different skills with one name.
+FAM does not look for other packages, services, shell files, MCP servers, and subagents. It cannot import a worker over SSH.
+
+FAM does not read the secrets file or the settings of the agents. It leaves out a skill or an instruction file that has a file name or a text that looks like a secret, and names the file. This is a filter for common forms, so look at the new project before you publish it. The report gives the secret names that the bundles want.
+
+When another FAM project already manages the machine, keep using that project. The import leaves out the skills with a `.fam-managed` marker, and the report warns that an apply of the new project would remove them.
+
 ### Find standard bundles
 
 `fam std list [group]` lists the embedded catalogue without network access after the pinned Pkl binary is cached.
@@ -35,6 +57,7 @@ FAM omits unknown position fields. The last line is `check: <errors> errors, <wa
 Pkl errors also retain the original diagnostic on stderr, with source lines and the Pkl message.
 JSON and TOON include that diagnostic in the `pkl` field instead.
 Exit code `0` means no errors. Warnings alone do not fail the check.
+A missing required secret is an error. It is a warning in a project without `secrets`.
 
 ### Diagnose the environment
 
@@ -182,7 +205,7 @@ User scripts (`Script`, `Package`) run in Bash when the machine has Bash, else i
 FAM uses markers and records to find what it manages:
 
 - Instruction files start with a marker line that holds the SHA-256 of the rest of the file. A file without the marker, or with a different digest, was not written by FAM (or was changed by hand). FAM saves a copy (`<file>.fam-backup-<time>`) before it replaces such a file.
-- A skill folder with `.fam-managed` belongs to FAM. A skill folder or a Claude skill link that FAM did not make is a conflict: the plan stops, and `fam apply` changes nothing on that machine. FAM removes managed skills that the config no longer lists.
+- A skill folder with `.fam-managed` belongs to FAM. A skill folder or a Claude skill link that FAM did not make is a conflict: the plan stops, and `fam apply` changes nothing on that machine. When the folder has exactly the files of the config, it is no conflict: FAM takes it over with a marker. FAM replaces such a folder in `~/.claude/skills` with the link. A relative link to the same skill stays. FAM removes managed skills that the config no longer lists.
 - A release binary without a FAM record is a conflict. Plan stops, and apply changes nothing on that machine. Remove the file, then apply to let FAM manage it. FAM replaces a managed binary after a hand change. An absent bundle removes only its managed binary and record.
 
 ### Linked files

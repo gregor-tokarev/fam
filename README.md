@@ -42,7 +42,8 @@ npx skills add gregor-tokarev/fam
 ## Use
 
 ```sh
-fam new my-fleet  # create a project in the folder my-fleet
+fam new my-fleet     # create a project in the folder my-fleet
+fam import my-fleet  # or: create it from this machine, with its agents, tools, skills, and instructions
 cd my-fleet
 
 fam std list  # find ready bundles

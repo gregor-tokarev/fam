@@ -8,10 +8,11 @@
 | `internal/schema/fam` | The Pkl schema and the standard bundles: the files of the Pkl package `fam`. FAM embeds this folder and builds the package from it (`internal/schema`). `@FAM_VERSION@` becomes the FAM version. |
 | `internal/pklgen` | Go structs generated from the schema. Do not edit. |
 | `internal/pklbin` | Download and cache of the pinned `pkl` binary. |
-| `internal/project` | `fam new`, `fam migrate`, and the embedded project guide in `guide.md`. Only `{{version}}` is substituted. |
+| `internal/project` | `fam new`, the files of `fam import`, `fam migrate`, and the embedded project guide in `guide.md`. Only `{{version}}` is substituted. |
 | `internal/secrets` | The secrets file format, and the `file`, `command`, and `environment` sources. |
 | `internal/infisical` | The Infisical client, its cache, and the mock server (`internal/infisical/mock`, served by `cmd/infisical-mock`). |
 | `internal/engine/check.go` | Static project validation through the config validators and task builders. It uses the embedded package and cached dependencies. It blocks network reads. |
+| `internal/engine/import.go` | The scan of the machine for `fam import`, with the checks of the tasks. |
 | `internal/stdlib` | Catalogue reflection, selected bundle evaluation, and generated documentation. |
 | `internal/cli` | Command registration, project diagnostics, and environment checks. |
 | `agentbench` | Agent tasks, guide variants, measured results, and reports. See [the benchmark](agent-benchmark.md). |

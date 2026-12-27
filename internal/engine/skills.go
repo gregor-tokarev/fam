@@ -128,7 +128,7 @@ func (s *SkillSource) tarball() ([]byte, error) {
 			return nil, err
 		}
 	}
-	marker := []byte("This skill is managed by FAM. FAM replaces or removes this folder.\n")
+	marker := []byte(markerText)
 	if err := tw.WriteHeader(&tar.Header{Name: managedMarker, Typeflag: tar.TypeReg, Mode: 0o644, Size: int64(len(marker))}); err != nil {
 		return nil, err
 	}
@@ -137,6 +137,24 @@ func (s *SkillSource) tarball() ([]byte, error) {
 	}
 	err := tw.Close()
 	return buf.Bytes(), err
+}
+
+// markerText is the content of the marker file in a skill folder of FAM.
+const markerText = "This skill is managed by FAM. FAM replaces or removes this folder.\n"
+
+// takeOver is the detail of a skill that the user installed with the content of the config.
+const takeOver = "take over (FAM did not make it, but the content is the same)"
+
+// sameSkillFolder reports whether dir is a real folder with exactly the files of the skill. A folder
+// with anything else in it, for example a link, is not the same.
+func sameSkillFolder(ctx context.Context, env *Env, dir string, src *SkillSource) (bool, error) {
+	r, err := env.ShOK(ctx, fmt.Sprintf(`d=%s
+[ -d "$d" ] && [ ! -L "$d" ] && [ -z "$(find "$d" ! -type f ! -type d | head -n 1)" ] && echo plain; exit 0`, transport.Quote(dir)), false, "look into "+dir)
+	if err != nil || r.Out() != "plain" {
+		return false, err
+	}
+	got, err := remoteDigest(ctx, env, dir)
+	return err == nil && got == src.digest(), err
 }
 
 // remoteDigest computes the digest of a skill folder on the machine. The script prints one line
@@ -368,6 +386,13 @@ func (t *SkillTask) Check(ctx context.Context, env *Env) (Check, error) {
 		return Check{}, conflict(fmt.Sprintf("%s exists and FAM did not make it. Remove or rename it, or rename the skill", d))
 	}
 	if !st.Managed {
+		same, err := sameSkillFolder(ctx, env, d, src)
+		if err != nil {
+			return Check{}, err
+		}
+		if same {
+			return Check{Status: Change, Detail: takeOver}, nil
+		}
 		return Check{}, conflict(fmt.Sprintf("the skill folder %s exists and FAM did not make it. Remove or rename it, or rename the skill", d))
 	}
 	if st.Digest == src.digest() {
@@ -396,6 +421,18 @@ func (t *SkillTask) Apply(ctx context.Context, env *Env) (string, error) {
 		return "", err
 	}
 	d := t.dir(env)
+	// The user made this folder, and it has the content of the config: only add the marker.
+	if m, err := env.T.Stat(ctx, d+"/"+managedMarker, false); err != nil {
+		return "", err
+	} else if !m.Exists {
+		same, err := sameSkillFolder(ctx, env, d, src)
+		if err != nil {
+			return "", err
+		}
+		if same {
+			return "taken over", env.T.WriteFile(ctx, d+"/"+managedMarker, []byte(markerText), 0o644, false)
+		}
+	}
 	if ops, ok := env.T.(transport.SkillOps); ok && ops.HasNativeSkillOps() {
 		if err := ops.SkillWrite(ctx, d, managedMarker, tb); err != nil {
 			return "", err
@@ -428,7 +465,8 @@ trap - EXIT`, transport.Quote(d), src.Name, managedMarker)
 // SkillLinkTask links ~/.claude/skills/<name> to the skill.
 type SkillLinkTask struct {
 	base
-	Name_ string
+	Name_  string
+	loader *asyncSkill
 }
 
 // Kind implements Task.
@@ -462,16 +500,57 @@ func (t *SkillLinkTask) Check(ctx context.Context, env *Env) (Check, error) {
 		}, nil
 	case fi.Type == "link" && fi.Target == want:
 		return Check{Status: Satisfied}, nil
-	default:
-		return Check{}, conflict(fmt.Sprintf("%s exists and FAM did not make it. Remove or rename it, or rename the skill", p))
 	}
+	// Another path to the same folder: a relative link, or a link in place of ~/.claude/skills.
+	r, err := env.ShOK(ctx, fmt.Sprintf("[ %s -ef %s ] && echo same; exit 0", transport.Quote(p), transport.Quote(want)), false, "compare "+p)
+	if err != nil {
+		return Check{}, err
+	}
+	if r.Out() == "same" {
+		return Check{Status: Satisfied}, nil
+	}
+	if fi.Type == "dir" {
+		same, err := t.sameFolder(ctx, env, p)
+		if err != nil {
+			return Check{}, err
+		}
+		if same {
+			return Check{Status: Change, Detail: "replace the folder with a link (the content is the same)"}, nil
+		}
+	}
+	return Check{}, conflict(fmt.Sprintf("%s exists and FAM did not make it. Remove or rename it, or rename the skill", p))
+}
+
+func (t *SkillLinkTask) sameFolder(ctx context.Context, env *Env, dir string) (bool, error) {
+	src, err := t.loader.wait(ctx)
+	if err != nil {
+		return false, &skillLoadError{err: err}
+	}
+	return sameSkillFolder(ctx, env, dir, src)
 }
 
 // Apply implements Task.
 func (t *SkillLinkTask) Apply(ctx context.Context, env *Env) (string, error) {
 	p := env.Home(".claude/skills/" + t.Name_)
 	want := env.Home(agentsSkills + "/" + t.Name_)
-	_, err := env.ShOK(ctx, fmt.Sprintf(`mkdir -p -- "$(dirname -- %[1]s)" && ln -s -- %[2]s %[1]s`, transport.Quote(p), transport.Quote(want)), false, "link skill "+t.Name_)
+	remove := ""
+	if fi, err := env.T.Stat(ctx, p, false); err != nil {
+		return "", err
+	} else if fi.Type == "dir" {
+		// Remove the folder only while the skill has the same content in ~/.agents/skills.
+		for _, d := range []string{p, want} {
+			if same, err := t.sameFolder(ctx, env, d); err != nil {
+				return "", err
+			} else if !same {
+				return "", conflict(fmt.Sprintf("%s changed. FAM does not replace %s with a link", d, p))
+			}
+		}
+		remove = fmt.Sprintf(`if [ %[1]s -ef %[2]s ]; then echo "the folder and the skill are the same folder" >&2; exit 1; fi
+rm -rf -- %[1]s
+`, transport.Quote(p), transport.Quote(want))
+	}
+	_, err := env.ShOK(ctx, fmt.Sprintf("set -e\n"+`%[3]smkdir -p -- "$(dirname -- %[1]s)"
+ln -s -- %[2]s %[1]s`, transport.Quote(p), transport.Quote(want), remove), false, "link skill "+t.Name_)
 	return "linked", err
 }
 
@@ -552,7 +631,7 @@ func (t *SkillPruneTask) Apply(ctx context.Context, env *Env) (string, error) {
 	for _, n := range s {
 		d := env.Home(agentsSkills + "/" + n)
 		l := env.Home(".claude/skills/" + n)
-		fmt.Fprintf(&b, "if [ -L %[1]s ] && [ \"$(readlink -- %[1]s)\" = %[2]s ]; then rm -f -- %[1]s; fi\n", transport.Quote(l), transport.Quote(d))
+		fmt.Fprintf(&b, "if [ -L %[1]s ] && { [ \"$(readlink -- %[1]s)\" = %[2]s ] || [ %[1]s -ef %[2]s ]; }; then rm -f -- %[1]s; fi\n", transport.Quote(l), transport.Quote(d))
 		fmt.Fprintf(&b, "[ -f %[1]s/%[2]s ] && rm -rf -- %[1]s\n", transport.Quote(d), managedMarker)
 	}
 	_, err = env.ShOK(ctx, b.String(), false, "remove old skills")
@@ -602,7 +681,7 @@ func (t *SkillRemoveTask) script(env *Env) string {
 	l := transport.Quote(env.Home(".claude/skills/" + t.Name_))
 	return fmt.Sprintf(`d=%[1]s; l=%[2]s
 mine=; [ -f "$d/%[3]s" ] && mine=1
-link=; [ -L "$l" ] && [ "$(readlink -- "$l")" = "$d" ] && link=1
+link=; [ -L "$l" ] && { [ "$(readlink -- "$l")" = "$d" ] || [ "$l" -ef "$d" ]; } && link=1
 other=; [ -z "$mine" ] && { [ -n "$link" ] || [ -e "$d" ] || [ -L "$d" ]; } && other=1
 [ -n "$mine" ] || link=`, d, l, managedMarker)
 }

@@ -171,19 +171,20 @@ func skillTasks(ctx context.Context, t tasks.Task, u config.BundleUse, group str
 	}
 	if staticOnly && spec.kind != skillLocal {
 		// fam check does not download remote skills.
-		src := &SkillSource{Name: name, Dir: spec.String(), Origin: origin}
-		return []Task{&SkillTask{base: g, loader: resolvedSkill(src), units: units}, &SkillLinkTask{base: g, Name_: name}}, true, nil
+		loader := resolvedSkill(&SkillSource{Name: name, Dir: spec.String(), Origin: origin})
+		return []Task{&SkillTask{base: g, loader: loader, units: units}, &SkillLinkTask{base: g, Name_: name, loader: loader}}, true, nil
 	}
 	if spec.kind != skillLocal {
 		// Start remote skill download concurrently so multiple skills and remote checks overlap.
 		loader := startAsyncSkill(ctx, spec, name, origin)
-		return []Task{&SkillTask{base: g, loader: loader, units: units}, &SkillLinkTask{base: g, Name_: name}}, true, nil
+		return []Task{&SkillTask{base: g, loader: loader, units: units}, &SkillLinkTask{base: g, Name_: name, loader: loader}}, true, nil
 	}
 	src, err := spec.load(ctx, name, origin)
 	if err != nil {
 		return nil, true, err
 	}
-	return []Task{&SkillTask{base: g, loader: resolvedSkill(src), units: units}, &SkillLinkTask{base: g, Name_: name}}, true, nil
+	loader := resolvedSkill(src)
+	return []Task{&SkillTask{base: g, loader: loader, units: units}, &SkillLinkTask{base: g, Name_: name, loader: loader}}, true, nil
 }
 
 // skillName is the rule for skill names, as in tasks.pkl.
