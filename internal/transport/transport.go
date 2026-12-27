@@ -227,6 +227,9 @@ func (e *ConnError) Error() string {
 	if msg == "" {
 		msg = "no message from ssh"
 	}
+	if strings.Contains(msg, "connect to host") && strings.Contains(msg, "timed out") || strings.Contains(msg, "timed out during banner exchange") {
+		msg += ". If the machine is on but slow to connect, set a higher ConnectTimeout for it in your SSH config"
+	}
 	return fmt.Sprintf("connection error to %s (%s): ssh exit code 255: %s", e.Machine, e.Target, msg)
 }
 

@@ -919,7 +919,7 @@ func (s *SSH) ensureDirectMasterLocked(ctx context.Context) error {
 	s.controlSock = sock
 	s.wireMu.Unlock()
 
-	args := append(s.masterArgsWithSock(sock), "-T", s.Target, "--", "sh -c true")
+	args := append(s.masterArgsWithSock(ctx, sock), "-T", s.Target, "--", "sh -c true")
 	cmd := exec.CommandContext(ctx, "ssh", args...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
