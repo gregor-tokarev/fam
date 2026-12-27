@@ -15,19 +15,19 @@ FAM uses the checks of its own tasks to find things, so what it writes is what `
 
 | Found | Written | Rule |
 |---|---|---|
-| Agent CLIs | `agents.pkl` | The program is on the machine, and the links of the agent do not conflict. |
+| Agent CLIs | `agents.pkl` | The program is on the machine, and FAM can make the links of the agent. |
 | Standard bundles | `config.pkl` | Each task of the bundle is satisfied, and its skills are on the machine. For an npm package, FAM also asks Vite+ and Bun, and adds `withManager`. |
-| Skills | `skills/` and `bundles/my-skills.pkl` | A folder in `~/.agents/skills` or `~/.claude/skills` that no FAM project manages. |
-| Instructions | `instructions/` | The text of `~/.codex/AGENTS.md` (or `~/.agents/AGENTS.md`) is shared. `CLAUDE.md` gets only the text that is not shared. |
+| Skills | `skills/` and `bundles/my-skills.pkl` | A folder in `~/.agents/skills` or `~/.claude/skills` that no FAM project manages. Also a folder in `~/.gemini/skills` or `~/.config/opencode/skills`, when the agent is on the machine: FAM copies it to `~/.agents/skills`, and the old folder stays. |
+| Instructions | `instructions/` | The text of `~/.codex/AGENTS.md` is shared, or else the text of `~/.gemini/AGENTS.md`, `~/.config/opencode/AGENTS.md`, or `~/.agents/AGENTS.md`. `CLAUDE.md` gets only the text that is not shared. |
 | The machine | `machines.pkl` | The cockpit, with its host name. |
 
 The report lists what FAM saw and did not write, with the reason. A path that FAM cannot read is a line in the report, and FAM imports the rest. For example: a tool that another package manager installed, a skill with a link or a Git checkout, or two different skills with one name.
 FAM does not look for other packages, services, shell files, MCP servers, and subagents. It cannot import a worker over SSH.
 
-FAM does not read the secrets file or the settings of the agents. It leaves out a skill or an instruction file that has a file name or a text that looks like a secret, and names the file. This is a filter for common forms and is never complete, so look at the new project before you publish or share it. The report gives the secret names that the bundles want.
+FAM does not read the values in the secrets file, and does not copy or show the settings of the agents. It does not copy `~/.gemini/GEMINI.md`, because Gemini CLI keeps its memories there. It leaves out a skill or an instruction file that has a file name or a text that looks like a secret, and names the file. This is a filter for common forms and is never complete, so look at the new project before you publish or share it. The report gives the secret names that the bundles want.
 FAM follows a link to an instruction file only when it leads to a Markdown or text file outside the secrets folders of FAM. So a link to the settings or the login of an agent is not copied.
 
-The report also names what the first apply does to things that you made: the instruction files that become links, a link that leads to another file now (later edits in that file no longer reach the agent), the skill folders that FAM takes over, and the shell files that get a block. Things to fix before the first apply are in the list of what is not in the project: for example a shell file that is a link, because apply replaces the link with a regular file.
+The report also names what the first apply does to things that you made: the instruction files that become links, a link that leads to another file now (later edits in that file no longer reach the agent), the skill folders that FAM takes over, the settings of Gemini CLI that FAM needs, and the shell files that get a block. Things to fix before the first apply are in the list of what is not in the project: for example a shell file that is a link, because apply replaces the link with a regular file.
 
 FAM creates each file of the project only when no file has its name. When another program creates one during the import, FAM keeps that file and stops.
 

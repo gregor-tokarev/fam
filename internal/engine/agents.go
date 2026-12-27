@@ -49,6 +49,9 @@ type agentDef struct {
 	// links are the links that let the agent find the instructions and the skills, when the
 	// instructions section does not make them for every machine.
 	links []agentLink
+	// skills is a folder of the agent for skills of the user, relative to the home folder. The agent
+	// also reads ~/.agents/skills. Only `fam import` uses it.
+	skills string
 }
 
 // agentLink is a link from a path of the agent to a file or folder that FAM manages.
@@ -208,7 +211,8 @@ fi`
 			return m
 		},
 		// Gemini CLI reads ~/.agents/skills.
-		links: []agentLink{{path: "~/.gemini/AGENTS.md", target: "~/.agents/AGENTS.md"}},
+		links:  []agentLink{{path: "~/.gemini/AGENTS.md", target: "~/.agents/AGENTS.md"}},
+		skills: ".gemini/skills",
 	},
 	"opencode": {
 		binary:   "opencode",
@@ -241,7 +245,8 @@ fi`
 			return m
 		},
 		// OpenCode reads ~/.agents/skills. Without this link it reads ~/.claude/CLAUDE.md.
-		links: []agentLink{{path: "~/.config/opencode/AGENTS.md", target: "~/.agents/AGENTS.md"}},
+		links:  []agentLink{{path: "~/.config/opencode/AGENTS.md", target: "~/.agents/AGENTS.md"}},
+		skills: ".config/opencode/skills",
 	},
 }
 

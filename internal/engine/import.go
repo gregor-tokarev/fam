@@ -181,12 +181,14 @@ func (im *importer) agents(ctx context.Context) error {
 	sort.Strings(names)
 	var settings []string
 	for _, n := range names {
-		sec, err := agentsSection(im.env, &config.Spec{Agents: []config.AgentSpec{{Name: n}}})
+		before, after, err := agentsSections(im.env, &config.Spec{Agents: []config.AgentSpec{{Name: n}}})
 		if err != nil {
 			return err
 		}
-		// The first task is the CLI. The others are the links to the instructions and the skills.
-		c, err := check(ctx, im.env, sec.Tasks[0])
+		// The first task is the CLI. The others are its settings and the links to the instructions
+		// and the skills.
+		tasks := append(before.Tasks, after.Tasks...)
+		c, err := check(ctx, im.env, tasks[0])
 		if err != nil {
 			im.gap("agent "+n, "%s", reason(err))
 			continue
@@ -194,10 +196,15 @@ func (im *importer) agents(ctx context.Context) error {
 		if c.Status != Satisfied {
 			continue
 		}
-		why := ""
-		for _, t := range sec.Tasks[1:] {
-			if why = im.problem(ctx, t); why != "" {
+		why, merge := "", ""
+		for _, t := range tasks[1:] {
+			c, err := check(ctx, im.env, t)
+			if err != nil && c.Status != Conflict { // effects reports a conflict of the folders
+				why = reason(err)
 				break
+			}
+			if _, ok := t.(*MergeTask); ok && c.Status == Change {
+				merge = c.Detail
 			}
 		}
 		if why != "" {
@@ -207,10 +214,13 @@ func (im *importer) agents(ctx context.Context) error {
 		im.out.Agents = append(im.out.Agents, n)
 		if p := agentDefs[n].settings; exists(im.env.Path(p)) {
 			settings = append(settings, p)
+			if merge != "" {
+				im.effect("changes %s, because the agent needs it to read the instructions: %s", p, merge)
+			}
 		}
 	}
 	if len(settings) > 0 {
-		im.gap(strings.Join(settings, ", "), "agent settings can hold secrets, so FAM did not read them. Apply keeps them. To manage keys, add `settings` to agents.pkl")
+		im.gap(strings.Join(settings, ", "), "agent settings can hold secrets, so FAM does not copy them. Apply keeps them, except for a change that this report names. To manage keys, add `settings` to agents.pkl")
 	}
 	return nil
 }
@@ -470,6 +480,55 @@ func (im *importer) skills(ctx context.Context) {
 	if len(replaced) > 0 {
 		im.effect("replaces these skill folders in ~/.claude/skills with links to the same files in ~/.agents/skills: %s", strings.Join(replaced, ", "))
 	}
+	im.agentSkills(names)
+}
+
+// agentSkills finds the skills in the own folders of the agents. names are the skills in
+// ~/.agents/skills and ~/.claude/skills.
+func (im *importer) agentSkills(names map[string]bool) {
+	digests := map[string]string{}
+	for _, s := range im.out.Skills {
+		digests[s.Name] = s.digest()
+	}
+	for _, a := range im.out.Agents {
+		dir := agentDefs[a].skills
+		if dir == "" || sameFile(im.env.Home(dir), im.env.Home(agentsSkills)) || sameFile(im.env.Home(dir), im.env.Home(".claude/skills")) {
+			continue
+		}
+		entries, err := os.ReadDir(im.env.Home(dir))
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			im.gap("~/"+dir, "FAM cannot read the folder: %s", cause(err))
+		}
+		var copied []string
+		for _, e := range entries {
+			n := e.Name()
+			switch {
+			case strings.HasPrefix(n, "."):
+				continue
+			case secretValue().MatchString(n):
+				im.gap("a skill in ~/"+dir, "the name of its folder looks like a secret, so FAM does not show it")
+				continue
+			}
+			src, why := importSkill(n, im.env.Home(dir+"/"+n))
+			switch {
+			case why != "":
+			case digests[n] == src.digest():
+				continue // the same skill is in the project
+			case names[n] || digests[n] != "":
+				why = "another skill with this name is on this machine. The agent uses the one in ~/.agents/skills"
+			}
+			if why != "" {
+				im.gap("skill ~/"+dir+"/"+n, "%s", why)
+				continue
+			}
+			digests[n] = src.digest()
+			im.out.Skills = append(im.out.Skills, src)
+			copied = append(copied, n)
+		}
+		if len(copied) > 0 {
+			im.effect("copies these skills from ~/%s to ~/.agents/skills, so every agent gets them. The old folders stay, and you can remove them after the apply: %s", dir, strings.Join(copied, ", "))
+		}
+	}
 }
 
 // linkedParent reports whether one of the two folders above p is a link.
@@ -715,6 +774,9 @@ func (im *importer) instructions(ctx context.Context) {
 			}
 		}
 	}
+	if p := "~/.gemini/GEMINI.md"; slices.Contains(im.out.Agents, "gemini") && exists(im.env.Path(p)) {
+		im.gap(p, "Gemini CLI also saves its memories there, so FAM does not copy it. It stays, and Gemini CLI still reads it")
+	}
 	first := func(paths []string) (text, from string) {
 		seen := map[string]bool{}
 		for _, p := range paths {
@@ -791,7 +853,10 @@ func (im *importer) effects(ctx context.Context) {
 	links := []*SymlinkTask{codexInstructions(base{}), claudeInstructions(base{})}
 	for _, n := range im.out.Agents {
 		for _, l := range agentDefs[n].links {
-			links = append(links, &SymlinkTask{Path: l.path, Target: l.target, Backup: true})
+			// Gemini CLI and the Antigravity CLI share a link.
+			if !slices.ContainsFunc(links, func(t *SymlinkTask) bool { return t.Path == l.path }) {
+				links = append(links, &SymlinkTask{Path: l.path, Target: l.target, Backup: true})
+			}
 		}
 	}
 	for _, t := range links {
@@ -817,6 +882,8 @@ func (im *importer) effects(ctx context.Context) {
 			im.effect("points the link %s to %s. Now it points to %s: that file stays, but later edits there do not reach the agent", t.Path, t.Target, old)
 		} else if exists(im.env.Path(t.Path)) {
 			im.effect("replaces %s with a link to %s (FAM saves a copy next to it)", t.Path, t.Target)
+		} else if t.Path == "~/.config/opencode/AGENTS.md" && exists(im.env.Home(".claude/CLAUDE.md")) {
+			im.effect("creates %s. OpenCode then reads it, and not ~/.claude/CLAUDE.md as now", t.Path)
 		}
 	}
 	if im.brokenParent(envFile) {
@@ -907,10 +974,16 @@ func (im *importer) managed() {
 	m := &im.out.Managed
 	// Read only the first line: the next lines hold the secret values.
 	head, err := readRegular(im.env.Home(secretsFile), int64(len(secrets.Header)))
-	if err != nil && !errors.Is(err, os.ErrNotExist) && !im.brokenParent(secretsFile) {
-		im.gap("~/"+secretsFile, "FAM cannot read its first line to see who wrote it: %s", cause(err))
-	}
 	m.Secrets = string(head) == secrets.Header
+	switch {
+	case m.Secrets || errors.Is(err, os.ErrNotExist) && !exists(im.env.Home(secretsFile)):
+	case err != nil:
+		if !im.brokenParent(secretsFile) {
+			im.gap("~/"+secretsFile, "FAM cannot read it: %s. The plan and the apply stop until you remove it. Fix this before the first apply", cause(err))
+		}
+	default:
+		im.gap("~/"+secretsFile, "FAM did not write this file, and the import does not read its values. Apply keeps it, and new shells load it. The plan stops when its lines are not NAME=value")
+	}
 	m.Found = m.Found || m.Secrets || len(m.Skills) > 0 || im.famEnv()
 }
 
