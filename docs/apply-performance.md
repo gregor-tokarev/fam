@@ -70,7 +70,7 @@ Test: the acceptance VM `ubuntu-26.04`, three bundles with a 5 s update each, no
 
 ## Fewer round trips for each apply
 
-An apply over SSH was still mostly network wait: each verify shell was one SSH session, each step of a task was one round trip, and a change of the environment started a new session. FAM now sends more work in each round trip. This needs Linux and Python 3 on the worker. Other machines work as before.
+An apply over SSH was still mostly network wait: each verify shell was one SSH session, each step of a task was one round trip, and a change of the environment started a new session. FAM now sends more work in each round trip. This needs Python 3 on the worker, and Linux, or macOS with `env -0` (see below). Other machines work as before.
 
 - **Verify shells start on the machine.** The worker process reads the environment that sshd gave to its login shell from `/proc`, before any startup file ran. It starts each verify shell with it: `$SHELL -c <script>`, and the interactive shell with a new terminal. All shells of a machine need one round trip.
 - **Tasks run in chains.** FAM sends a run of tasks in one batch. A file, link, or skill write has the state that the check found, and runs only when the machine still has it. A script or package sends its check, its command, and its check again. A satisfied task sends the reads of its check. The first other result stops the batch, and FAM continues with that task in the normal way.
@@ -92,6 +92,26 @@ An apply over SSH was still mostly network wait: each verify shell was one SSH s
 The two rows with the smallest change have a `reconnect` script after a change. It needs a new SSH connection, and the handshake alone takes approximately 9 round trips (0.6 s).
 
 The time of installs, downloads, and updates does not change.
+
+## Less waiting on the cockpit and on macOS
+
+On a Mac, a steady apply was still slow, also without a network between FAM and the machine. The run log showed two waits. A verify script that asks a network service (for example a login check of 2 s) ran in two shells, one after the other. And FAM waited for GitHub (the releases of the skills) before it started the verify scripts.
+
+- **The two shells of a verify script run at the same time.** The slowest script now counts once, not twice.
+- **Verify does not wait for GitHub.** When all other checks are satisfied, FAM starts the verify scripts while GitHub answers. When a skill then needs a change, FAM waits for the scripts, applies the change, and runs all scripts again.
+- **One question less in a row.** FAM remembers the latest release of a skill repository, and asks whether its archive changed at the same time as it asks for the latest release.
+- **macOS workers use the worker process for verify and chains.** macOS hides the environment that sshd gives to the login shell. The worker builds it, starts a test shell with it, and compares all variables with the real shell. With any difference, FAM uses SSH sessions as before.
+
+Test setup: a Mac mini (12 CPUs, macOS 27), 28 verify scripts in 56 shells, of which three ask a network service. The slowest one needs 2.2 s. Median of 4 runs of `fam verify`.
+
+| Machine | 0.23.6 | Now | Change |
+|---|---:|---:|---:|
+| Cockpit | 5.55 s | 2.35 s | -58 % |
+| Worker over SSH | 5.82 s | 2.52 s | -57 % |
+
+`fam apply` with nothing to change, 4 skills from GitHub, and scripts that wait for the same times: 5.67 s before and 2.25 s now on the cockpit, 5.71 s before and 2.33 s now over SSH.
+
+FAM itself needs approximately 0.1 s of this time. The slowest verify script sets the rest, so a faster script makes the apply faster.
 
 ## Measure again
 

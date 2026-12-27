@@ -94,9 +94,21 @@ func loadGitHubSkill(ctx context.Context, repo, folder, ref, name, origin string
 	src, files, err := remoteSkillOnce(ctx, key, func() (string, []skillFile, error) {
 		r := ref
 		if r == "" {
+			// The latest release is usually the one of the last run: ask whether its archive
+			// changed at the same time. downloadSkill below then finds the checked archive.
+			last := lastTag(repo)
+			pctx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			if last != "" {
+				go func() { _, _ = downloadSkill(pctx, repo, folder, last) }()
+			}
 			var err error
 			if r, err = latestReleaseOnce(ctx, repo); err != nil {
 				return "", nil, err
+			}
+			if r != last {
+				cancel()
+				rememberTag(repo, r)
 			}
 		}
 		src := "github.com/" + repo
@@ -111,6 +123,34 @@ func loadGitHubSkill(ctx context.Context, repo, folder, ref, name, origin string
 		return nil, fmt.Errorf("skill %s (%s): %w", name, origin, err)
 	}
 	return &SkillSource{Name: name, Dir: src, Origin: origin, files: files}, nil
+}
+
+// lastTagPath is the cache file with the latest release of a repository in the last run.
+func lastTagPath(repo string) (string, error) {
+	dir, err := os.UserCacheDir()
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256([]byte(repo))
+	return filepath.Join(dir, "fam", "github", hex.EncodeToString(sum[:16])+".latest"), nil
+}
+
+func lastTag(repo string) string {
+	p, err := lastTagPath(repo)
+	if err != nil {
+		return ""
+	}
+	b, _ := os.ReadFile(p)
+	return string(b)
+}
+
+// rememberTag saves the latest release. Without the file, the next run only asks one question
+// after the other.
+func rememberTag(repo, tag string) {
+	if p, err := lastTagPath(repo); err == nil {
+		_ = os.MkdirAll(filepath.Dir(p), 0o755)
+		_ = os.WriteFile(p, []byte(tag), 0o644)
+	}
 }
 
 // latestTags holds the latest release tag of each repository for this run.

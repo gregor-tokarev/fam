@@ -45,6 +45,7 @@ FACTS_RAW = os.environ.pop("FAM_FACTS_RAW", "")
 FACTS_SHA = hashlib.sha256(FACTS_RAW.rstrip("\r\n").encode("utf-8")).hexdigest() if FACTS_RAW else ""
 SPEC_B64 = os.environ.pop("FAM_SPEC_B64", "")
 LOGIN_PID = os.environ.pop("FAM_LOGIN_PID", "")
+SH_ENV_B64 = os.environ.pop("FAM_SH_ENV", "")
 
 
 def _collect_env_watch_paths():
@@ -196,7 +197,7 @@ RELOAD_FAILED = False
 ENV_LOCK = threading.Lock()
 
 OUT_LOCK = threading.Lock()
-LOGIN_PARALLEL = max(8, min(16, os.cpu_count() or 2))
+LOGIN_PARALLEL = max(8, min(32, (os.cpu_count() or 2) * 2))
 EXEC_SEM = threading.Semaphore(max(8, min(16, (os.cpu_count() or 2) * 4)))
 STOP_EVT = threading.Event()
 ACTIVE_LOCK = threading.Lock()
@@ -464,7 +465,9 @@ def _closed_stdin():
 
 
 # Makes the terminal on stdin the controlling terminal, then becomes the shell. Python ignores
-# SIGPIPE and SIGXFSZ and can add LC_CTYPE: undo that, so that the shell starts as under sshd.
+# SIGPIPE and SIGXFSZ, and can add the variables of PYTHON_ADDS to its environment: undo that, so
+# that the shell starts as under sshd.
+PYTHON_ADDS = (b"LC_CTYPE", b"__CF_USER_TEXT_ENCODING")
 TTY_HELPER_PY = """
 import fcntl, os, signal, sys, termios
 fcntl.ioctl(0, termios.TIOCSCTTY, 0)
@@ -472,8 +475,8 @@ for n in ("SIGPIPE", "SIGXFSZ"):
     if hasattr(signal, n):
         signal.signal(getattr(signal, n), signal.SIG_DFL)
 env = dict(os.environb)
-if sys.argv[1] != "1":
-    env.pop(b"LC_CTYPE", None)
+for n in sys.argv[1].split():
+    env.pop(os.fsencode(n), None)
 a = [os.fsencode(x) for x in sys.argv[2:]]
 os.execve(a[0], [os.path.basename(a[0]), b"-c", a[1]], env)
 """
@@ -543,8 +546,8 @@ def run_login_tty(command, term, timeout_ms=0, rid=None, cancel_evt=None):
         if setsid:
             argv = [setsid, "-c", LOGIN_SHELL, "-c", command]
         else:
-            keep = b"1" if b"LC_CTYPE" in env else b"0"
-            argv = [sys.executable, "-I", "-S", "-c", TTY_HELPER_PY, keep, LOGIN_SHELL, command]
+            drop = b" ".join(n for n in PYTHON_ADDS if n not in env)
+            argv = [sys.executable, "-I", "-S", "-c", TTY_HELPER_PY, drop, LOGIN_SHELL, command]
         p = subprocess.Popen(
             argv,
             stdin=slave,
@@ -599,6 +602,42 @@ def run_login_tty(command, term, timeout_ms=0, rid=None, cancel_evt=None):
     return code, b"".join(out), b"", int((time.monotonic() - t0) * 1000), timed_out
 
 
+# Variables that sshd sets for a session. The shell sets the rest.
+SSHD_NAMES = (b"USER", b"LOGNAME", b"HOME", b"SHELL", b"MAIL", b"TMPDIR", b"SSH_CLIENT", b"SSH_CONNECTION", b"SSH_ORIGINAL_COMMAND")
+# Variables that are different in each shell or command.
+VOLATILE = re.compile(rb"(_|SHLVL|PWD|OLDPWD|SSH_ORIGINAL_COMMAND|FAM_LOGIN_PID)=")
+
+
+def rebuild_login_env():
+    # macOS hides the environment of the login shell. Build it from the variables of sshd, start a
+    # login shell with it, and compare that shell with the real one, which gave us SH_ENV_B64.
+    # Without an exact match there is no LOGIN_ENV, and the client uses SSH sessions.
+    global LOGIN_ENV, LOGIN_SHELL
+    raw = base64.b64decode(SH_ENV_B64)
+    values = _parse_environ(raw)
+    env = {k: values[k] for k in SSHD_NAMES if k in values}
+    env[b"PATH"] = b"/usr/bin:/bin:/usr/sbin:/sbin"
+    if not env.get(b"HOME") or not _login_shell_of(env):
+        return
+    want = sorted(r for r in raw.split(b"\0") if r and not VOLATILE.match(r))
+    mark = b"\0FAM-ENV\0"
+    LOGIN_SHELL = _login_shell_of(env)
+    for _ in range(2):
+        LOGIN_ENV = env
+        code, out, _, _, _ = run_login("sh -c 'printf \"\\0FAM-ENV\\0\"; exec env -0'", timeout_ms=20000)
+        if code != 0 or mark not in out:
+            break
+        raw = out[out.rindex(mark) + len(mark):]
+        got = sorted(r for r in raw.split(b"\0") if r and not VOLATILE.match(r))
+        if got == want:
+            return
+        # A variable that no startup file sets came with the session (AcceptEnv, a forced command).
+        names = _parse_environ(raw)
+        env = dict(env)
+        env.update({k: v for k, v in values.items() if k not in names and not VOLATILE.match(k + b"=")})
+    LOGIN_ENV = None
+
+
 def refresh_env():
     # When a shell startup file changed, read the environment of a new login shell, so that the
     # next commands see it. Without LOGIN_ENV, the client starts a new worker instead.
@@ -611,7 +650,7 @@ def refresh_env():
         paths = _collect_env_watch_paths()
         snap = _snapshot_files(paths)
         mark = b"\0FAM-ENV\0"
-        code, out, _, _, _ = run_login("sh -c 'printf \"\\0FAM-ENV\\0\"; exec cat /proc/$$/environ'", timeout_ms=60000)
+        code, out, _, _, _ = run_login("sh -c 'printf \"\\0FAM-ENV\\0\"; [ -r /proc/$$/environ ] && exec cat /proc/$$/environ; exec env -0'", timeout_ms=60000)
         env = _parse_environ(out[out.rindex(mark) + len(mark):]) if code == 0 and mark in out else {}
         if not env.get(b"HOME"):
             RELOAD_FAILED = True
@@ -1100,49 +1139,57 @@ def tagged(res):
 
 
 def do_login_shells(rid, req, cancel_evt):
-    # Runs each item in new login shells: first the command without a terminal ("0"), then the
-    # one with a terminal ("1"). An item without a result did not run: the client then uses SSH.
+    # Runs each item in new login shells, without and with a terminal, at the same time. With
+    # stop_on_fail, the shell with a terminal runs after the other one, and only when that one
+    # passes. A shell without a result did not run: the client then uses SSH.
     if LOGIN_ENV is None or env_stale():
         send({"id": rid, "done": True, "stale": True})
         return
-    conn_same = _snapshot_conn() == CONN_SNAPSHOT
+    # macOS keeps users and groups in a database, not in the watched files.
+    conn_same = sys.platform != "darwin" and _snapshot_conn() == CONN_SNAPSHOT
 
-    def run_item(it):
+    def run_job(job):
+        it, shells = job
+        for shell in shells:
+            if run_shell(it, shell) != 0:
+                return
+
+    def run_shell(it, shell):
         timeout_ms = int(it.get("timeout_ms", 0))
-        for shell in ("plain", "tty"):
-            command = it.get(shell)
-            if not command or is_canceled(cancel_evt):
-                continue
-            try:
-                if shell == "tty":
-                    r = run_login_tty(command, req.get("term", ""), timeout_ms, rid, cancel_evt)
-                else:
-                    r = run_login(command, timeout_ms, rid, cancel_evt)
-            except Exception as e:
-                send({"id": rid, "spec_key": it["key"] + ":" + shell, "spec_resp": {"err": str(e)}})
-                return
-            code, out, err, dur_ms, timed_out = r
-            if is_canceled(cancel_evt):
-                return
-            send({"id": rid, "spec_key": it["key"] + ":" + shell, "spec_resp": {
-                "code": code if code >= 0 or timed_out else 128 - code,
-                "stdout_b64": base64.b64encode(out).decode("ascii"),
-                "stderr_b64": base64.b64encode(err).decode("ascii"),
-                "duration_ms": dur_ms,
-                "timed_out": timed_out,
-            }})
-            if code != 0 and it.get("stop_on_fail"):
-                return
+        if is_canceled(cancel_evt):
+            return
+        try:
+            if shell == "tty":
+                r = run_login_tty(it[shell], req.get("term", ""), timeout_ms, rid, cancel_evt)
+            else:
+                r = run_login(it[shell], timeout_ms, rid, cancel_evt)
+        except Exception as e:
+            send({"id": rid, "spec_key": it["key"] + ":" + shell, "spec_resp": {"err": str(e)}})
+            return
+        code, out, err, dur_ms, timed_out = r
+        if is_canceled(cancel_evt):
+            return
+        send({"id": rid, "spec_key": it["key"] + ":" + shell, "spec_resp": {
+            "code": code if code >= 0 or timed_out else 128 - code,
+            "stdout_b64": base64.b64encode(out).decode("ascii"),
+            "stderr_b64": base64.b64encode(err).decode("ascii"),
+            "duration_ms": dur_ms,
+            "timed_out": timed_out,
+        }})
+        return code
 
-    items = req.get("items") or []
-    first = [it for it in items if not it.get("new_conn")]
+    jobs = []
+    for it in req.get("items") or []:
+        shells = [shell for shell in ("plain", "tty") if it.get(shell)]
+        jobs += [(it, shells)] if it.get("stop_on_fail") else [(it, [shell]) for shell in shells]
+    first = [j for j in jobs if not j[0].get("new_conn")]
     if first:
         with concurrent.futures.ThreadPoolExecutor(max_workers=min(LOGIN_PARALLEL, len(first))) as lp:
-            list(lp.map(run_item, first))
+            list(lp.map(run_job, first))
     if conn_same:
-        for it in items:
-            if it.get("new_conn"):
-                run_item(it)
+        for j in jobs:
+            if j[0].get("new_conn"):
+                run_job(j)
     send({"id": rid, "done": True})
 
 
@@ -1355,6 +1402,11 @@ def handle(req, cancel_evt):
 
 
 pool = concurrent.futures.ThreadPoolExecutor(max_workers=24)
+if LOGIN_ENV is None and SH_ENV_B64:
+    try:
+        rebuild_login_env()
+    except Exception:
+        LOGIN_ENV = None
 sys.stdout.write("FAM-WIRE-PY3 login\n" if LOGIN_ENV is not None else "FAM-WIRE-PY3\n")
 sys.stdout.flush()
 if SPEC_B64:

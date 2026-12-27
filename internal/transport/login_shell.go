@@ -17,9 +17,9 @@ type LoginCheck struct {
 	Script  string
 	Label   string
 	Timeout time.Duration
-	// Interactive also runs the script in an interactive shell with a terminal, after the first shell.
+	// Interactive also runs the script in an interactive shell with a terminal, at the same time.
 	Interactive bool
-	// StopOnFail skips the interactive shell when the first shell fails.
+	// StopOnFail runs the interactive shell after the first shell, and only when that one passes.
 	StopOnFail bool
 	// NewConnection means that the script must see a connection that is newer than the last change.
 	NewConnection bool
@@ -27,7 +27,7 @@ type LoginCheck struct {
 
 // LoginShellRunner is implemented by transports that can start many login shells in one round trip.
 type LoginShellRunner interface {
-	// RunLoginShells runs the checks at the same time, and the NewConnection checks after them, one
+	// RunLoginShells runs all shells of the checks at the same time, and the NewConnection checks after them, one
 	// at a time. It calls onResult for each shell that ran (0 without a terminal, 1 with one), from
 	// one goroutine. A shell without a result did not run: the caller runs it over its own SSH
 	// session. err is only a lost connection or a canceled context.
