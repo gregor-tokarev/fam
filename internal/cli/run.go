@@ -43,6 +43,7 @@ func addRunCommands(root *cobra.Command, opts *Options) {
 		cmd.Flags().BoolVar(&opts.RefreshSecrets, "refresh-secrets", false, "read the secrets from Infisical, also when the cache is fresh")
 		if mode == engine.ModeApply {
 			cmd.Flags().BoolVar(&opts.Update, "update", false, "run the update command of each package, also when the verify scripts of its bundle pass")
+			cmd.Flags().BoolVar(&opts.Verbose, "verbose", false, "show every task and check, also when nothing changed")
 		}
 		root.AddCommand(cmd)
 	}
@@ -107,13 +108,21 @@ func runMode(cmd *cobra.Command, opts *Options, mode engine.Mode) error {
 	case opts.TOON:
 		format = output.TOON
 	}
-	if err := output.Write(cmd.OutOrStdout(), res, format); err != nil {
+	out := cmd.OutOrStdout()
+	if mode == engine.ModeApply && format == output.Text && !opts.Verbose {
+		output.WriteApply(out, res, useColor())
+	} else if err := output.Write(out, res, format); err != nil {
 		return err
 	}
 	if !res.OK {
 		return ExitError{Code: 1}
 	}
 	return nil
+}
+
+// useColor is true when stdout is a terminal that shows colors.
+func useColor() bool {
+	return term.IsTerminal(int(os.Stdout.Fd())) && os.Getenv("TERM") != "dumb" && os.Getenv("NO_COLOR") == ""
 }
 
 // newReporter shows live lines when stderr is a terminal, and plain lines in other cases.
