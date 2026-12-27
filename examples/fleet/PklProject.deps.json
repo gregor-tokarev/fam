@@ -1,11 +1,11 @@
 {
   "resolvedDependencies": {
-    "package://github.com/gregor-tokarev/fam/releases/download/v0.23.6/fam@0": {
+    "package://github.com/gregor-tokarev/fam/releases/download/v0.23.7/fam@0": {
       "checksums": {
-        "sha256": "51066cc99bb88c5295b6b11f52f4d146e0bfc1726aae61ff02130dda1c1285de"
+        "sha256": "674c8c69fe52d132b36e26f8d5f67137fdb2c895912f0dcc0ceba4653cd9ebd2"
       },
       "type": "remote",
-      "uri": "projectpackage://github.com/gregor-tokarev/fam/releases/download/v0.23.6/fam@0.23.6"
+      "uri": "projectpackage://github.com/gregor-tokarev/fam/releases/download/v0.23.7/fam@0.23.7"
     }
   },
   "schemaVersion": 1
