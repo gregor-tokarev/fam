@@ -1,4 +1,4 @@
-VERSION ?= 0.23.8
+VERSION ?= 0.23.9
 LDFLAGS := -X github.com/gregor-tokarev/fam/internal/version.Version=$(VERSION)
 
 .PHONY: build pklgen
