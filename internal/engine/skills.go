@@ -395,6 +395,9 @@ func (t *SkillTask) Check(ctx context.Context, env *Env) (Check, error) {
 		return Check{}, err
 	}
 	if !st.Exists {
+		if err := env.parentProblem(ctx, d, false); err != nil {
+			return Check{}, err
+		}
 		return Check{
 			Status: Change,
 			Detail: "copy",
@@ -513,6 +516,9 @@ func (t *SkillLinkTask) Check(ctx context.Context, env *Env) (Check, error) {
 	}
 	switch {
 	case !fi.Exists:
+		if err := env.parentProblem(ctx, p, false); err != nil {
+			return Check{}, err
+		}
 		return Check{
 			Status: Change,
 			Detail: "link to " + want,

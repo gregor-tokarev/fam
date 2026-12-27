@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gregor-tokarev/fam/internal/config"
@@ -34,6 +35,31 @@ type Env struct {
 	aptUpdated bool
 	// withoutFAM keeps scripts from loading the FAM environment and its secrets (fam import).
 	withoutFAM bool
+	// parents keeps the answers of parentProblem for each folder.
+	parents sync.Map
+}
+
+// parentProblem returns a conflict when a folder above the missing path p is a link to a place that
+// does not exist: FAM cannot create p there.
+func (e *Env) parentProblem(ctx context.Context, p string, sudo bool) error {
+	dir := path.Dir(p)
+	link, ok := e.parents.Load(dir)
+	if !ok {
+		r, err := e.ShOK(ctx, fmt.Sprintf(`d=%s
+while [ "$d" != / ] && [ "$d" != . ]; do
+  if [ -L "$d" ] && [ ! -e "$d" ]; then printf '%%s\n' "$d"; exit 0; fi
+  d=$(dirname -- "$d")
+done`, transport.Quote(dir)), sudo, "look above "+p)
+		if err != nil {
+			return err
+		}
+		link = r.Out()
+		e.parents.Store(dir, link)
+	}
+	if link != "" {
+		return conflict(fmt.Sprintf("the folder %s is a link to a place that does not exist. Create that place, or remove the link", link))
+	}
+	return nil
 }
 
 // markChanging tells the transport that FAM is about to change the machine.

@@ -491,6 +491,9 @@ func (t *ManagedFileTask) Check(ctx context.Context, env *Env) (Check, error) {
 		return Check{}, err
 	}
 	if !fi.Exists {
+		if err := env.parentProblem(ctx, p, false); err != nil {
+			return Check{}, err
+		}
 		return Check{
 			Status: Change,
 			Detail: "create",

@@ -76,6 +76,23 @@ type ImportManaged struct {
 type importer struct {
 	env *Env
 	out *Import
+	// broken holds the links to missing places that are in the report.
+	broken map[string]bool
+}
+
+// brokenParent reports whether a folder above rel (relative to the home folder) is a link to a place
+// that does not exist. The report names each link once.
+func (im *importer) brokenParent(rel string) bool {
+	for d := path.Dir(rel); d != "."; d = path.Dir(d) {
+		if _, err := os.Stat(im.env.Home(d)); exists(im.env.Home(d)) && errors.Is(err, os.ErrNotExist) {
+			if !im.broken[d] {
+				im.broken[d] = true
+				im.gap("~/"+d, "it is a link to a place that does not exist. Create that place, or remove the link. Fix this before the first apply")
+			}
+			return true
+		}
+	}
+	return false
 }
 
 func (im *importer) gap(name, format string, a ...any) {
@@ -115,7 +132,7 @@ func ScanMachine(ctx context.Context, std func(context.Context, facts.Facts) ([]
 	t.Shell = f.Shell
 	im := &importer{
 		env: &Env{T: t, Facts: f, Machine: config.Machine{Name: name, Cockpit: true}, withoutFAM: true},
-		out: &Import{Machine: name, Facts: f},
+		out: &Import{Machine: name, Facts: f}, broken: map[string]bool{},
 	}
 	if err := im.agents(ctx); err != nil {
 		return nil, err
@@ -372,6 +389,7 @@ func (im *importer) skills(ctx context.Context) {
 	}
 	names := map[string]bool{}
 	for _, dir := range []string{agentsSkills, ".claude/skills"} {
+		im.brokenParent(dir + "/skill")
 		entries, err := os.ReadDir(im.env.Home(dir))
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			im.gap("~/"+dir, "FAM cannot read the folder: %s. Fix this before the first apply", cause(err))
@@ -416,6 +434,13 @@ func (im *importer) skills(ctx context.Context) {
 			for _, t := range []Task{&SkillTask{loader: loader}, &SkillLinkTask{Name_: n, loader: loader}} {
 				c, err := check(ctx, im.env, t)
 				if err != nil {
+					rel := ".claude/skills/" + n
+					if t.Kind() == "skill" {
+						rel = agentsSkills + "/" + n
+					}
+					if c.Status == Conflict && im.brokenParent(rel) {
+						continue // the plan has this conflict until the user fixes the link
+					}
 					why = reason(err)
 					if c.Status == Conflict && (im.linkedParent(dir) || im.linkedParent(link)) {
 						why = "its folder is behind a link to another place, for example a dotfiles repository. FAM does not change the files there"
@@ -471,7 +496,9 @@ var secretFile = regexp.MustCompile(`(?i)^(.*\.env(\..+)?|\.netrc|\.npmrc|\.pypi
 var secretValue = regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:^|[^A-Za-z0-9])(?:sk-[A-Za-z0-9_-]{20,}|[sr]k_(?:live|test)_[A-Za-z0-9]{10,}|whsec_[A-Za-z0-9]{20,}|hf_[A-Za-z0-9]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|glpat-[A-Za-z0-9_-]{20,}|xox[abeprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|npm_[A-Za-z0-9]{36})`)
 
 const (
-	secretName = `(?:token|secret|passw(?:or)?d|passphrase|_pass|_pwd|credentials?|(?:api|access|private|secret|encryption|signing|auth|master|account|service|client|session|license)[_-]?key)(?:_[a-z0-9_]+)?["']?[ \t]*`
+	// passName matches the short names of passwords. In other names, pass is a normal word of code.
+	passName   = `(?-i:_PASS|_PWD)|(?:db|database|smtp|mysql|mariadb|postgres|pg|sql|redis|mongo|ftp|mail|email|imap|ldap|admin|root|user)_?(?:pass|pwd)`
+	secretName = `(?:token|secret|passw(?:or)?d|passphrase|` + passName + `|credentials?|(?:api|access|private|secret|encryption|signing|auth|master|account|service|client|session|license)[_-]?key)(?:_[a-z0-9_]+)?["']?[ \t]*`
 	quoted     = `(?:"([^"\n]{8,})"|'([^'\n]{8,})')`
 )
 
@@ -488,12 +515,12 @@ var secretText = regexp.MustCompile(`(?im)authorization["']?[ \t]*[:=][ \t]*["']
 var secretWord = regexp.MustCompile(`(?i)(?:` + secretName + `[:=][ \t]*|\b(?:bearer|basic)[ \t]+)(?:` + quoted + `|([A-Za-z0-9+/_.~=-]{8,}))`)
 
 // passphrase matches a quoted password, also with spaces. It counts when it does not describe a field.
-var passphrase = regexp.MustCompile(`(?i)(?:passw(?:or)?d|passphrase|_pass|_pwd)(?:_[a-z0-9_]+)?["']?[ \t]*[:=][ \t]*` + quoted)
+var passphrase = regexp.MustCompile(`(?i)(?:passw(?:or)?d|passphrase|` + passName + `)(?:_[a-z0-9_]+)?["']?[ \t]*[:=][ \t]*` + quoted)
 
 var description = regexp.MustCompile(`(?i)\b(the|an?|your|user|password|passphrase|must|enter|required|optional|invalid|is)\b`)
 
 // notSecret matches the start of a setting about a secret, for example its file or type.
-var notSecret = regexp.MustCompile(`(?i)^[^:=]*(token|secret|passw(or)?d|passphrase|_pass|_pwd|credentials?|key)[a-z0-9_]*_(name|type|file|path|ur[il]|count|limit|endpoint|provider|algo|algorithm)["']?[ \t]*[:=]`)
+var notSecret = regexp.MustCompile(`(?i)^[^:=]*(token|secret|passw(or)?d|passphrase|pass|pwd|credentials?|key)[a-z0-9_]*_(name|type|file|path|ur[il]|count|limit|endpoint|provider|algo|algorithm)["']?[ \t]*[:=]`)
 
 // placeholder matches the values of documentation: a variable, a template, a path, a web address, or
 // words without a digit that say so.
@@ -504,7 +531,7 @@ var placeholder = regexp.MustCompile(`^(\$[A-Z_][A-Z0-9_]*|\$[A-Za-z_]+|\$[{(].*
 var (
 	valueWords = []string{"PRIVATE KEY", "sk-", "k_live_", "k_test_", "whsec_", "hf_", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "glpat-", "xox", "AKIA", "AIza", "npm_"}
 	textWords  = []string{"bearer", "basic", "://", "curl"}
-	nameWords  = []string{"token", "secret", "passw", "passphrase", "_pass", "_pwd", "credential", "key", "authorization"} // with : or =
+	nameWords  = []string{"token", "secret", "pass", "pwd", "credential", "key", "authorization"} // with : or =
 )
 
 func containsAny(data []byte, words []string) bool {
@@ -743,7 +770,11 @@ func (im *importer) effects(ctx context.Context) {
 		im.gap(p, "%s%s", reason(err), fix)
 	}
 	for _, p := range []string{"~/.agents/AGENTS.md", "~/.agents/CLAUDE.md"} {
-		c, err := check(ctx, im.env, &ManagedFileTask{Path: p})
+		if im.brokenParent(p[2:]) {
+			continue
+		}
+		// An empty file of the user also counts as a file that FAM replaces.
+		c, err := check(ctx, im.env, &ManagedFileTask{Path: p, Content: managedContent(nil)})
 		if err != nil {
 			stop(p, err)
 		} else if strings.HasPrefix(c.Detail, "replace") {
@@ -757,6 +788,9 @@ func (im *importer) effects(ctx context.Context) {
 		}
 	}
 	for _, t := range links {
+		if im.brokenParent(t.Path[2:]) {
+			continue
+		}
 		c, err := check(ctx, im.env, t)
 		if err != nil {
 			stop(t.Path, err)
@@ -769,10 +803,19 @@ func (im *importer) effects(ctx context.Context) {
 			if secretValue.MatchString(old) {
 				old = "another file"
 			}
+			if sameFile(im.env.Path(t.Path), im.env.Path(t.Target)) {
+				im.effect("writes the link %s with the full path of %s. It leads to the same file as now", t.Path, t.Target)
+				continue
+			}
 			im.effect("points the link %s to %s. Now it points to %s: that file stays, but later edits there do not reach the agent", t.Path, t.Target, old)
 		} else if exists(im.env.Path(t.Path)) {
 			im.effect("replaces %s with a link to %s (FAM saves a copy next to it)", t.Path, t.Target)
 		}
+	}
+	if c, err := check(ctx, im.env, &FileTask{Path: "~/" + envFile}); err != nil {
+		stop("~/"+envFile, err)
+	} else if c.Detail != "create" && !im.famEnv() {
+		im.effect("replaces ~/%s. FAM did not write this file, and it saves no copy", envFile)
 	}
 	sec, err := environmentSection(im.env, &config.Spec{}, nil)
 	if err != nil {
@@ -859,7 +902,19 @@ func (im *importer) managed() {
 		im.gap("~/"+secretsFile, "FAM cannot read its first line to see who wrote it: %s", cause(err))
 	}
 	m.Secrets = string(head) == secrets.Header
-	m.Found = m.Found || m.Secrets || len(m.Skills) > 0 || exists(im.env.Home(envFile))
+	m.Found = m.Found || m.Secrets || len(m.Skills) > 0 || im.famEnv()
+}
+
+// famEnv reports whether FAM wrote ~/.config/fam/env.sh. It has the first line of the secrets file.
+func (im *importer) famEnv() bool {
+	head, err := readRegular(im.env.Home(envFile), int64(len(secrets.Header)))
+	return err == nil && string(head) == secrets.Header
+}
+
+func sameFile(a, b string) bool {
+	x, err1 := os.Stat(a)
+	y, err2 := os.Stat(b)
+	return err1 == nil && err2 == nil && os.SameFile(x, y)
 }
 
 func exists(p string) bool {

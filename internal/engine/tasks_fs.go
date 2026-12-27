@@ -238,19 +238,19 @@ const backupName = `b="$p.fam-backup-$(date +%Y%m%d%H%M%S)"; while [ -e "$b" ] |
 // linkProblem returns a conflict when the link would replace its own target, because the folder of
 // one is a link to the folder of the other (for example ~/.claude to ~/.agents).
 func (t *SymlinkTask) linkProblem(ctx context.Context, env *Env, p, target string) error {
+	if err := env.parentProblem(ctx, p, t.sudo); err != nil {
+		return sudoHint(err, t.sudo, "symlink")
+	}
 	if path.Base(p) != path.Base(target) {
 		return nil
 	}
 	dir, want := path.Dir(p), path.Dir(target)
-	r, err := env.ShOK(ctx, fmt.Sprintf(`d=%s; if [ "$d" -ef %s ]; then echo same; elif [ -L "$d" ] && [ ! -e "$d" ]; then echo broken; fi`, transport.Quote(dir), transport.Quote(want)), t.sudo, "compare "+p)
+	r, err := env.ShOK(ctx, fmt.Sprintf(`if [ %s -ef %s ]; then echo same; fi`, transport.Quote(dir), transport.Quote(want)), t.sudo, "compare "+p)
 	if err != nil {
 		return sudoHint(err, t.sudo, "symlink")
 	}
-	switch r.Out() {
-	case "same":
+	if r.Out() == "same" {
 		return conflict(fmt.Sprintf("%s and %s are the same folder, because one is a link to the other. FAM needs %s as a link to %s. Make them two separate folders", dir, want, p, target))
-	case "broken":
-		return conflict(fmt.Sprintf("the folder %s is a link to a place that does not exist", dir))
 	}
 	return nil
 }
