@@ -26,8 +26,9 @@ func specExec(sudo bool, fullScript string, timeout time.Duration) transport.Spe
 }
 
 // buildSpecChecks collects deduplicated read-only wire requests that checkAll will need on
-// the initial pass. All operations are strictly read-only.
-func buildSpecChecks(env *Env, sects []Section) []transport.SpecReq {
+// the initial pass. All operations are strictly read-only. With update, it also reads
+// how the agents were installed.
+func buildSpecChecks(env *Env, sects []Section, update bool) []transport.SpecReq {
 	var all []Task
 	for _, s := range sects {
 		if s.SkipReason == "" {
@@ -57,6 +58,9 @@ func buildSpecChecks(env *Env, sects []Section) []transport.SpecReq {
 	}
 
 	for _, t := range all {
+		if pt, ok := t.(*PackageTask); ok && update && pt.Updates() && pt.MethodSh != "" {
+			add(specExec(pt.sudo, env.userScriptFull(pt.MethodSh), 2*time.Minute))
+		}
 		if pt, ok := t.(*PackageTask); ok && pt.Manager != "" && mc != nil {
 			if e, ok := mc.entries[mgrCacheKey{mgr: pt.Manager, sudo: pt.sudo}]; ok && e.queried[pt.PackageName] {
 				continue

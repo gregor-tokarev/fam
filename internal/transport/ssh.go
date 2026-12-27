@@ -1023,6 +1023,9 @@ func (s *SSH) runDirect(ctx context.Context, c Cmd) (Result, error) {
 	start := time.Now()
 	for attempt := 0; ; attempt++ {
 		cmd := exec.CommandContext(ctx, "ssh", args...)
+		if c.Interactive {
+			cmd.Env = append(os.Environ(), "TERM="+shellTerm) // ssh -tt sends it to the machine.
+		}
 		cmd.Stdin = bytes.NewReader(c.Stdin)
 		var stdout, stderr bytes.Buffer
 		cmd.Stdout = &stdout

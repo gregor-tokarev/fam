@@ -120,7 +120,11 @@ type PackageTask struct {
 	// SkipUpdate turns the update off for this run, with this detail. FAM sets it before the
 	// apply loop when the verify scripts of the bundle pass.
 	SkipUpdate string
-	units      []Unit
+	// MethodSh prints how an agent was installed (see installMethodTools). readMethods keeps the
+	// answer in method, so that the update does not wait for package managers that it does not use.
+	MethodSh string
+	method   string
+	units    []Unit
 }
 
 func (t *PackageTask) applySudo() bool { return t.sudo || t.ApplySudo }
@@ -316,11 +320,8 @@ func (t *PackageTask) Before(ctx context.Context, env *Env) (string, error) {
 	return t.versionConn(ctx, env)
 }
 
-// Update implements Updater. FAM compares the version before and after the update.
-func (t *PackageTask) Update(ctx context.Context, env *Env, before string) (Update, error) {
-	if !t.Updates() {
-		return Update{Detail: t.SkipUpdate}, nil
-	}
+// runUpdate runs the update command.
+func (t *PackageTask) runUpdate(ctx context.Context, env *Env) error {
 	updScript := t.UpdateSh
 	if t.Manager == "apt" && !t.CustomUpdate && env.aptUpdated {
 		if tpl := managers[t.Manager].updateNoUpdate; tpl != "" {
@@ -329,7 +330,7 @@ func (t *PackageTask) Update(ctx context.Context, env *Env, before string) (Upda
 	}
 	r, err := env.UserScript(ctx, updScript, t.applySudo(), "update "+t.Name(), scriptTimeout)
 	if err != nil {
-		return Update{Ran: true}, err
+		return err
 	}
 	// Exit code 42 with "FAM-ROOT: <command>": the update needs root (an OS package). FAM runs
 	// the command with its own sudo (sudo -n on workers, the password on the cockpit).
@@ -341,18 +342,46 @@ func (t *PackageTask) Update(ctx context.Context, env *Env, before string) (Upda
 			}
 		}
 		if cmd == "" {
-			return Update{Ran: true}, fmt.Errorf("update %s: exit code 42 without a FAM-ROOT command", t.Name())
+			return fmt.Errorf("update %s: exit code 42 without a FAM-ROOT command", t.Name())
 		}
 		r, err = env.UserScript(ctx, cmd, true, "update "+t.Name()+" as root", scriptTimeout)
 		if err != nil {
-			return Update{Ran: true}, err
+			return err
 		}
 	}
 	if r.Code != 0 {
-		return Update{Ran: true}, sudoHint(&ExitError{Label: "update", Code: r.Code, Stderr: r.Err(), Stdout: r.Out()}, t.applySudo(), "package")
+		return sudoHint(&ExitError{Label: "update", Code: r.Code, Stderr: r.Err(), Stdout: r.Out()}, t.applySudo(), "package")
 	}
 	if t.Manager == "apt" && !t.CustomUpdate {
 		env.aptUpdated = true
+	}
+	return nil
+}
+
+// updateDetail compares the versions before and after an update.
+func updateDetail(before, after string) (detail string, changed bool) {
+	switch {
+	case before != after:
+		return fmt.Sprintf("updated %s -> %s", before, after), true
+	case after == "":
+		return "update ran", false
+	}
+	return "up to date (" + after + ")", false
+}
+
+func (t *PackageTask) lostByUpdate(env *Env) error {
+	return fmt.Errorf("the update of %s ran, but FAM cannot find %s after it", t.Binary, t.bin(env))
+}
+
+// Update implements Updater. FAM compares the version before and after the update. The apply loop
+// updates in groups (see updates.go). It uses this function for a package that was not installed
+// at the first check, and that an earlier task installed.
+func (t *PackageTask) Update(ctx context.Context, env *Env, before string) (Update, error) {
+	if !t.Updates() {
+		return Update{Detail: t.SkipUpdate}, nil
+	}
+	if err := t.runUpdate(ctx, env); err != nil {
+		return Update{Ran: true}, err
 	}
 	if sr, ok := env.T.(transport.SessionRefresher); ok {
 		if rerr := sr.RefreshSessionIfNeeded(ctx); rerr != nil {
@@ -362,6 +391,7 @@ func (t *PackageTask) Update(ctx context.Context, env *Env, before string) (Upda
 	// Check again: an update must leave the program installed. The search and the version are
 	// two separate commands, as before, but they run at the same time: both only read.
 	var ok bool
+	var err error
 	var after string
 	var verErr error
 	var wg sync.WaitGroup
@@ -381,18 +411,11 @@ func (t *PackageTask) Update(ctx context.Context, env *Env, before string) (Upda
 	if err != nil {
 		return Update{Ran: true}, err
 	} else if !ok {
-		return Update{Ran: true, Changed: true}, fmt.Errorf("the update of %s ran, but FAM cannot find %s after it", t.Binary, t.bin(env))
+		return Update{Ran: true, Changed: true}, t.lostByUpdate(env)
 	}
 	// The search and the version are the full check of the task, so the apply needs no other check.
 	u := Update{Ran: true, Checked: true}
-	switch {
-	case before != after:
-		u.Changed, u.Detail = true, fmt.Sprintf("updated %s -> %s", before, after)
-	case after == "":
-		u.Detail = "update ran"
-	default:
-		u.Detail = "up to date (" + after + ")"
-	}
+	u.Detail, u.Changed = updateDetail(before, after)
 	if t.Pin != "" && !versionIs(after, t.Pin) {
 		u.Diff = fmt.Sprintf("installed %q, pinned %s", after, t.Pin)
 	}

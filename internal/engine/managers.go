@@ -30,6 +30,8 @@ type manager struct {
 	root bool
 	// batchInstall is true when install accepts a space-separated list of quoted package names.
 	batchInstall bool
+	// batchUpdate is true when update accepts more packages: %s, with its suffix, for each one.
+	batchUpdate bool
 	// bulkScript builds a single read-only query script covering multiple packages when non-nil.
 	bulkScript   func(tool, qList string) string
 	bulkComplete bool
@@ -56,10 +58,14 @@ func parseFirstField(lines []string) map[string]bool {
 	return out
 }
 
+// aptUpdate reads the package index. It leaves out the package cache at its end, because the
+// install after it makes the same cache.
+const aptUpdate = "apt-get update -o pkgCacheFile::Generate=false"
+
 // The installed queries exit 0 when the package is installed, 1 when it is not, and any other
 // code when the query fails. %[1]s is the quoted package name, %[2]s the raw name for awk.
 var managers = map[string]manager{
-	"uv": {tool: "uv", installed: `out=$(uv tool list 2>&1) || exit 5
+	"uv": {batchUpdate: true, tool: "uv", installed: `out=$(uv tool list 2>&1) || exit 5
 printf '%%s\n' "$out" | awk -v p=%[1]s '$1 == p { found = 1 } END { exit !found }'`,
 		install: "uv tool install %s", update: "uv tool upgrade %s", uninstall: "uv tool uninstall %s",
 		bulkComplete: true,
@@ -68,7 +74,7 @@ printf '%%s\n' "$out" | awk -v p=%[1]s '$1 == p { found = 1 } END { exit !found 
 		},
 		bulkParse: parseFirstField},
 	// Cargo's list command creates metadata even when no tools exist. Read its records directly.
-	"cargo": {tool: "cargo", installed: `[ -e "$HOME/.local/.crates.toml" ] || exit 1
+	"cargo": {batchUpdate: true, tool: "cargo", installed: `[ -e "$HOME/.local/.crates.toml" ] || exit 1
 out=$(cat "$HOME/.local/.crates.toml") || exit 5
 printf '%%s\n' "$out" | awk -F '"' -v p=%[1]s 'index($2, p " ") == 1 { found = 1 } END { exit !found }'`,
 		install: `cargo install --locked --root "$HOME/.local" %s`, update: `cargo install --locked --root "$HOME/.local" %s`, uninstall: `cargo uninstall --root "$HOME/.local" %s`,
@@ -117,7 +123,7 @@ done`,
 	// folder does not exist yet (a fresh prefix). That is "not installed", not an error. Only
 	// ENOENT on the global folder or a folder above it counts. Any other failure is an error.
 	// The options fix the error format against npm settings (loglevel, color, heading, json, parseable).
-	"npm": {tool: "npm", installed: `r=$(npm root -g 2>/dev/null) || exit 5
+	"npm": {batchUpdate: true, tool: "npm", installed: `r=$(npm root -g 2>/dev/null) || exit 5
 out=$(npm ls -g --depth=0 --loglevel=error --color=false --heading=npm --json=false --parseable=false %[1]s 2>&1); rc=$?
 [ $rc -ne 0 ] || exit 0
 case "$out" in *"code ENOENT"*) ;; *) exit $rc ;; esac
@@ -127,7 +133,7 @@ case "$r/" in "$p"/*) exit 1 ;; esac
 exit 5`,
 		install: "npm install -g %s", update: "npm install -g %s@latest", uninstall: "npm uninstall -g %s",
 		batchInstall: true},
-	"bun": {tool: "bun", installed: `out=$(bun pm ls -g 2>&1) || { case "$out" in *"No package.json"*) exit 1 ;; *) exit 5 ;; esac; }
+	"bun": {batchUpdate: true, tool: "bun", installed: `out=$(bun pm ls -g 2>&1) || { case "$out" in *"No package.json"*) exit 1 ;; *) exit 5 ;; esac; }
 printf '%%s\n' "$out" | awk -v p=%[1]s '{for (i = 1; i <= NF; i++) { n = $i; sub(/@[^@]*$/, "", n); if (n != $i && n == p) f = 1 }} END { exit !f }'`,
 		install: "bun add -g %s", update: "bun add -g %s@latest", uninstall: "bun remove -g %s",
 		batchInstall: true, bulkComplete: true,
@@ -148,7 +154,7 @@ printf '%%s\n' "$out" | awk -v p=%[1]s '{for (i = 1; i <= NF; i++) { n = $i; sub
 	// Vite+ refuses to install when another global package already owns the same executable
 	// unless --force is passed. --force auto-replaces conflicting Vite+ packages and still
 	// rejects binaries that Vite+ does not manage.
-	"vite": {tool: "vp", installed: `out=$(vp list -g 2>&1) || exit 5
+	"vite": {batchUpdate: true, tool: "vp", installed: `out=$(vp list -g 2>&1) || exit 5
 printf '%%s\n' "$out" | awk -v p=%[1]s 'NR > 2 { n = $1; sub(/@[^@]*$/, "", n); if (n == p) f = 1 } END { exit !f }'`,
 		install: "vp install -g --force %s", update: "vp update -g %s", uninstall: "vp uninstall -g %s",
 		bulkComplete: true,
@@ -175,19 +181,19 @@ printf '%%s\n' "$out" | awk -v p=%[1]s 'NR > 2 { n = $1; sub(/@[^@]*$/, "", n); 
 			}
 			return out
 		}},
-	"brew": {tool: "brew", installed: "brew list %[1]s >/dev/null 2>&1",
+	"brew": {batchUpdate: true, tool: "brew", installed: "brew list %[1]s >/dev/null 2>&1",
 		install: "brew install %s", update: "brew upgrade %s", uninstall: "brew uninstall %s",
 		batchInstall: true, bulkComplete: false,
 		bulkScript: func(tool, _ string) string {
 			return fmt.Sprintf("command -v %s >/dev/null 2>&1 || exit 4\nbrew list --formula -1 2>/dev/null || true\nbrew list --cask -1 2>/dev/null || true", tool)
 		},
 		bulkParse: parseTrimmedLines},
-	"apt": {tool: "apt-get", installed: `st=$(dpkg-query -W -f='${Status}' %[1]s 2>/dev/null); rc=$?
+	"apt": {batchUpdate: true, tool: "apt-get", installed: `st=$(dpkg-query -W -f='${Status}' %[1]s 2>/dev/null); rc=$?
 [ $rc -le 1 ] || exit 5
 case "$st" in *"install ok installed"*) exit 0 ;; *) exit 1 ;; esac`,
-		install:         "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y %s",
+		install:         aptUpdate + " && DEBIAN_FRONTEND=noninteractive apt-get install -y %s",
 		installNoUpdate: "DEBIAN_FRONTEND=noninteractive apt-get install -y %s",
-		update:          "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --only-upgrade %s",
+		update:          aptUpdate + " && DEBIAN_FRONTEND=noninteractive apt-get install -y --only-upgrade %s",
 		updateNoUpdate:  "DEBIAN_FRONTEND=noninteractive apt-get install -y --only-upgrade %s",
 		uninstall:       "DEBIAN_FRONTEND=noninteractive apt-get remove -y %s", root: true,
 		batchInstall: true, bulkComplete: true,
@@ -203,7 +209,7 @@ case "$st" in *"install ok installed"*) exit 0 ;; *) exit 1 ;; esac`,
 			}
 			return out
 		}},
-	"dnf": {tool: "dnf", installed: "rpm -q %[1]s >/dev/null 2>&1",
+	"dnf": {batchUpdate: true, tool: "dnf", installed: "rpm -q %[1]s >/dev/null 2>&1",
 		install: "dnf install -y %s", update: "dnf upgrade -y %s", uninstall: "dnf remove -y %s", root: true,
 		batchInstall: true, bulkComplete: true,
 		bulkScript: func(tool, qList string) string {
@@ -212,7 +218,7 @@ case "$st" in *"install ok installed"*) exit 0 ;; *) exit 1 ;; esac`,
 		bulkParse: parseTrimmedLines},
 	// pacman and yay: Arch Linux has no safe update of one package (no partial upgrades), so the
 	// update only installs a missing package. `pacman -Syu` updates the whole system.
-	"pacman": {tool: "pacman", installed: "pacman -Q %[1]s >/dev/null 2>&1",
+	"pacman": {batchUpdate: true, tool: "pacman", installed: "pacman -Q %[1]s >/dev/null 2>&1",
 		install: "pacman -S --needed --noconfirm %s", update: "pacman -S --needed --noconfirm %s",
 		uninstall: "pacman -R --noconfirm %s", root: true,
 		batchInstall: true, bulkComplete: true,
@@ -220,15 +226,15 @@ case "$st" in *"install ok installed"*) exit 0 ;; *) exit 1 ;; esac`,
 			return fmt.Sprintf("command -v %s >/dev/null 2>&1 || exit 4\nfor p in %s; do pacman -Q \"$p\" >/dev/null 2>&1 && printf '%%s\\n' \"$p\"; done\nexit 0", tool, qList)
 		},
 		bulkParse: parseTrimmedLines},
-	"yay": {tool: "yay", installed: "pacman -Q %[1]s >/dev/null 2>&1",
+	"yay": {batchUpdate: true, tool: "yay", installed: "pacman -Q %[1]s >/dev/null 2>&1",
 		install: "yay -S --needed --noconfirm %s", update: "yay -S --needed --noconfirm %s",
-		uninstall: "yay -R --noconfirm %s",
+		uninstall:    "yay -R --noconfirm %s",
 		batchInstall: true, bulkComplete: true,
 		bulkScript: func(tool, qList string) string {
 			return fmt.Sprintf("command -v %s >/dev/null 2>&1 || exit 4\nfor p in %s; do pacman -Q \"$p\" >/dev/null 2>&1 && printf '%%s\\n' \"$p\"; done\nexit 0", tool, qList)
 		},
 		bulkParse: parseTrimmedLines},
-	"apk": {tool: "apk", installed: "apk info -e %[1]s >/dev/null 2>&1",
+	"apk": {batchUpdate: true, tool: "apk", installed: "apk info -e %[1]s >/dev/null 2>&1",
 		install: "apk add --no-cache %s", update: "apk add --no-cache --upgrade %s", uninstall: "apk del %s", root: true,
 		batchInstall: true, bulkComplete: true,
 		bulkScript: func(tool, qList string) string {

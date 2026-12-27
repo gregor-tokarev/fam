@@ -251,6 +251,21 @@ func (t *SkillTask) loaded() bool {
 	}
 }
 
+// skillsManaged reports whether the folders of all skills are on the machine and belong to FAM.
+func skillsManaged(ctx context.Context, env *Env, ts []Task) bool {
+	ops, ok := env.T.(transport.SkillOps)
+	if !ok || !ops.HasNativeSkillOps() {
+		return false
+	}
+	for _, t := range ts {
+		st, err := ops.SkillCheck(ctx, t.(*SkillTask).dir(env), managedMarker)
+		if err != nil || !st.Exists || !st.IsDir || !st.Managed {
+			return false
+		}
+	}
+	return true
+}
+
 func (t *SkillTask) resolve(ctx context.Context) (*SkillSource, error) {
 	src, err := t.loader.wait(ctx)
 	if err != nil {
