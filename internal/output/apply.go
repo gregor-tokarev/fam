@@ -204,6 +204,12 @@ func (p painter) machine(m *MachineResult) string {
 			if len(ts) > 0 {
 				line(color, mark, fmt.Sprintf("%-*s  %s", width, groupName(group), changes(ts)))
 			}
+			for _, t := range ts {
+				if t.Diff != nil {
+					fmt.Fprintf(&b, "        %s: %s\n", t.Name, t.Detail)
+					p.diff(&b, t.Diff, "          ", false)
+				}
+			}
 		}
 		bundle(green, "+", changed)
 		bundle(green, "~", change)

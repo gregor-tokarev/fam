@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"os"
 
+	"github.com/gregor-tokarev/fam/internal/output"
 	"github.com/gregor-tokarev/fam/internal/transport"
 )
 
@@ -95,6 +96,8 @@ type Check struct {
 	// Plan is optionally populated by Task.Check when Status == Change and the apply can run
 	// as a CAS-guarded primitive write/symlink/skill_write without re-reading state.
 	Plan *PrimPlan
+	// Diff shows the change of a file. Only a plan sets it.
+	Diff *output.Diff
 }
 
 // Task is one unit of work on a machine.

@@ -63,6 +63,8 @@ type Transport interface {
 	WriteFile(ctx context.Context, path string, data []byte, mode os.FileMode, sudo bool) error
 	// Stat returns information about a path. It does not follow a symbolic link.
 	Stat(ctx context.Context, path string, sudo bool) (FileInfo, error)
+	// StatContent is Stat, and in the same step it reads a regular file whose digest is not want.
+	StatContent(ctx context.Context, path string, sudo bool, want string) (FileInfo, error)
 	// SetOS selects OS-specific commands, for example `sha256sum` or `shasum -a 256`.
 	SetOS(goos string)
 	// SHA256Cmd returns the command that prints the SHA-256 of stdin on this machine.
@@ -177,6 +179,9 @@ type SpecReq struct {
 	Script    string `json:"script,omitempty"`
 	Sudo      bool   `json:"sudo,omitempty"`
 	TimeoutMS int64  `json:"timeout_ms,omitempty"`
+	// Want and Limit make a "stat" also read a file with another digest, up to Limit bytes.
+	Want  string `json:"want,omitempty"`
+	Limit int64  `json:"limit,omitempty"`
 	// Tag names the result that a "same" operation expects.
 	Tag string `json:"tag,omitempty"`
 }

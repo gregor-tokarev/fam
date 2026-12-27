@@ -55,7 +55,7 @@ fam migrate   # pin the schema of a new FAM version in a project
 fam update    # update FAM itself
 ```
 
-`fam plan`, `fam apply`, and `fam verify` show only changes and problems. Add `--verbose` to see every task and check.
+`fam plan`, `fam apply`, and `fam verify` show only changes and problems. The plan also shows the lines that each file loses and gains. Add `--verbose` to see every task and check.
 
 ## Build from source
 

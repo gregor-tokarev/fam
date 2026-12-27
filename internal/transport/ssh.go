@@ -48,11 +48,11 @@ type SSH struct {
 	sendEnv      []string // effective SendEnv patterns from ssh -G carried onto pinned attachments
 	setEnv       []string // effective SetEnv entries from ssh -G carried onto pinned attachments
 	poolLease    io.Closer
-	pooled     bool
-	hasPy3     bool
-	specCache  *specResultCache
-	replay     *replayQueue // guarded by wireMu
-	envChanged bool
+	pooled       bool
+	hasPy3       bool
+	specCache    *specResultCache
+	replay       *replayQueue // guarded by wireMu
+	envChanged   bool
 	// connChanged is true when FAM changed the machine after this connection was opened.
 	connChanged bool
 }
@@ -762,14 +762,26 @@ func (s *SSH) runWire(ctx context.Context, w WireConn, c Cmd) (Result, error) {
 
 // Stat overrides files.Stat to execute in-process on the remote persistent worker when active.
 func (s *SSH) Stat(ctx context.Context, path string, sudo bool) (FileInfo, error) {
+	return s.stat(ctx, path, sudo, "", 0)
+}
+
+// StatContent overrides files.StatContent to execute in-process on the remote persistent worker.
+func (s *SSH) StatContent(ctx context.Context, path string, sudo bool, want string) (FileInfo, error) {
+	return s.stat(ctx, path, sudo, want, MaxContent)
+}
+
+func (s *SSH) stat(ctx context.Context, path string, sudo bool, want string, limit int64) (FileInfo, error) {
 	w := s.getWire()
 	if w == nil {
-		return s.files.Stat(ctx, path, sudo)
+		return s.files.stat(ctx, path, sudo, want)
 	}
 	start := time.Now()
 	resp, hit, err := s.lookupSpec(ctx, SpecKeyStat(sudo, path))
-	if !hit {
-		resp, err = w.Call(ctx, WireReq{Op: "stat", Path: path, Sudo: sudo})
+	// The first connection answers one stat for each path, also when another task did not want the
+	// content.
+	noContent := want != "" && resp.Type == "file" && resp.SHA256 != want && resp.Size == 0 && !resp.Content
+	if !hit || err == nil && noContent {
+		resp, err = w.Call(ctx, WireReq{Op: "stat", Path: path, Sudo: sudo, Want: want, Limit: limit})
 	}
 	recordRead(ctx, SpecReq{Key: SpecKeyStat(sudo, path), Op: "stat", Path: path, Sudo: sudo}, resp.Tag)
 	if err != nil {
@@ -783,7 +795,13 @@ func (s *SSH) Stat(ctx context.Context, path string, sudo bool) (FileInfo, error
 		return FileInfo{}, err
 	}
 	s.observe(Cmd{Label: "stat " + path, Sudo: sudo}, Result{Duration: dur}, nil)
-	return decodeFileInfo(resp), nil
+	fi := decodeFileInfo(resp)
+	if resp.Content {
+		if fi.Data, err = base64.StdEncoding.DecodeString(resp.DataB64); err != nil {
+			return FileInfo{}, fmt.Errorf("decode stat %s: %w", path, err)
+		}
+	}
+	return fi, nil
 }
 
 // ReadFile overrides files.ReadFile to execute in-process on the remote persistent worker.

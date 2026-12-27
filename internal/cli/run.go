@@ -82,6 +82,7 @@ func runMode(cmd *cobra.Command, opts *Options, mode engine.Mode) error {
 		RunID:          runID,
 		RefreshSecrets: opts.RefreshSecrets,
 		Update:         opts.Update,
+		Diff:           mode == engine.ModePlan && !opts.JSON && !opts.TOON,
 	}
 	log, logErr := runlog.Open(runID)
 	if logErr == nil {
@@ -112,7 +113,7 @@ func runMode(cmd *cobra.Command, opts *Options, mode engine.Mode) error {
 	out := cmd.OutOrStdout()
 	if format == output.Text && !opts.Verbose {
 		output.WriteShort(out, res, useColor())
-	} else if err := output.Write(out, res, format); err != nil {
+	} else if err := output.Write(out, res, format, useColor()); err != nil {
 		return err
 	}
 	if !res.OK {

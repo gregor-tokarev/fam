@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/apple/pkl-go/pkl"
+	"github.com/gregor-tokarev/fam/internal/output"
 	"github.com/gregor-tokarev/fam/internal/transport"
 	"github.com/pelletier/go-toml/v2"
 )
@@ -493,11 +494,11 @@ func (t *MergeTask) Name() string {
 // Restarts implements Restarter.
 func (t *MergeTask) Restarts() []Unit { return t.units }
 
-func (t *MergeTask) compute(ctx context.Context, env *Env) (out []byte, keys []string, fi transport.FileInfo, mode os.FileMode, lossy bool, err error) {
+func (t *MergeTask) compute(ctx context.Context, env *Env) (out []byte, keys []string, fi transport.FileInfo, mode os.FileMode, lossy bool, diff *output.Diff, err error) {
 	p := env.Path(t.Path)
 	data, fi, err := env.T.ReadFileInfo(ctx, p, t.sudo)
 	if err != nil {
-		return nil, nil, transport.FileInfo{}, 0, false, err
+		return nil, nil, transport.FileInfo{}, 0, false, nil, err
 	}
 	mode = t.Mode
 	if fi.Exists && fi.Type == "file" {
@@ -505,7 +506,11 @@ func (t *MergeTask) compute(ctx context.Context, env *Env) (out []byte, keys []s
 	}
 	doc, lossy, err := t.parse(p, data)
 	if err != nil {
-		return nil, nil, transport.FileInfo{}, 0, false, err
+		return nil, nil, transport.FileInfo{}, 0, false, nil, err
+	}
+	var before, after []string
+	if env.Diff {
+		keyLines(doc, t.Values, "", &before)
 	}
 	if t.Absent {
 		removeFrom(doc, t.Values, "", &keys)
@@ -513,23 +518,27 @@ func (t *MergeTask) compute(ctx context.Context, env *Env) (out []byte, keys []s
 		mergeInto(doc, t.Values, "", &keys)
 	}
 	if len(keys) == 0 {
-		return nil, nil, fi, mode, false, nil
+		return nil, nil, fi, mode, false, nil, nil
+	}
+	if env.Diff {
+		keyLines(doc, t.Values, "", &after)
+		diff = linesDiff(before, after, -1)
 	}
 	switch t.Format {
 	case "json", "json-comments", "jsonc":
 		var buf bytes.Buffer
 		if err := writeJSON(&buf, doc, ""); err != nil {
-			return nil, nil, transport.FileInfo{}, 0, false, err
+			return nil, nil, transport.FileInfo{}, 0, false, nil, err
 		}
 		buf.WriteString("\n")
 		out = buf.Bytes()
 	case "toml":
 		out, err = toml.Marshal(toPlain(doc))
 		if err != nil {
-			return nil, nil, transport.FileInfo{}, 0, false, err
+			return nil, nil, transport.FileInfo{}, 0, false, nil, err
 		}
 	}
-	return out, keys, fi, mode, lossy, nil
+	return out, keys, fi, mode, lossy, diff, nil
 }
 
 // parse reads the file at p in the format of the task. lossy: see parseJSONC.
@@ -558,7 +567,7 @@ func (t *MergeTask) specReqs(env *Env) []transport.SpecReq {
 
 // Check implements Task.
 func (t *MergeTask) Check(ctx context.Context, env *Env) (Check, error) {
-	out, keys, fi, mode, lossy, err := t.compute(ctx, env)
+	out, keys, fi, mode, lossy, diff, err := t.compute(ctx, env)
 	if err != nil {
 		return Check{}, err
 	}
@@ -572,7 +581,7 @@ func (t *MergeTask) Check(ctx context.Context, env *Env) (Check, error) {
 		verb = "create with "
 	}
 	if lossy {
-		return Check{Status: Change, Detail: verb + strings.Join(keys, ", ") + " (removes the comments; FAM saves a copy)"}, nil
+		return Check{Status: Change, Detail: verb + strings.Join(keys, ", ") + " (removes the comments; FAM saves a copy)", Diff: diff}, nil
 	}
 	p := env.Path(t.Path)
 	var plan *PrimPlan
@@ -586,12 +595,12 @@ func (t *MergeTask) Check(ctx context.Context, env *Env) (Check, error) {
 			}
 		}
 	}
-	return Check{Status: Change, Detail: verb + strings.Join(keys, ", "), Plan: plan}, nil
+	return Check{Status: Change, Detail: verb + strings.Join(keys, ", "), Plan: plan, Diff: diff}, nil
 }
 
 // Apply implements Task.
 func (t *MergeTask) Apply(ctx context.Context, env *Env) (string, error) {
-	out, keys, _, mode, lossy, err := t.compute(ctx, env)
+	out, keys, _, mode, lossy, _, err := t.compute(ctx, env)
 	if err != nil {
 		return "", err
 	}

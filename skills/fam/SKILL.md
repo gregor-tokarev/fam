@@ -10,7 +10,7 @@ Manage Linux and macOS tools, env, secrets, skills, and instructions over SSH fr
 ## Commands
 
 - `fam new [dir]` (scaffold, fails if present), `fam std list [group]` / `fam std show <g>.<n>` (always run `list` before guessing a group name).
-- `fam check` (offline after every edit, cached Infisical only), `fam plan` (read-only SSH diff), `fam apply` (no prompt, run only when asked), `fam verify` (`fresh_shell` checks).
+- `fam check` (offline after every edit, cached Infisical only), `fam plan` (read-only SSH diff, text output shows `-`/`+` lines per file, cut at 20 lines without `--verbose`, not in `--json`), `fam apply` (no prompt, run only when asked), `fam verify` (`fresh_shell` checks).
 - `fam doctor [--offline]` (pins, `.pkl-lsp/projects.json`, config, SSH), `fam migrate` (updates `PklProject`, `PklProject.deps.json`, `.pkl-lsp/projects.json`, tell user to restart Pkl LSP).
 - Flags: `--base <dir>`, `--config`, `--instructions`, `--machine <n>` (repeatable), `--serial` (shared host), `--ssh-config` / `FAM_SSH_CONFIG` (a `ConnectTimeout` in the SSH config replaces the 5 second default), `--json` | `--toon`, `--verbose` (`plan`, `apply`, `verify`: every task and check, default shows only changes and problems), `--update` (`apply` only: update passing packages/agents), `--refresh-secrets`, `--sudo-password-file` (cockpit only).
 

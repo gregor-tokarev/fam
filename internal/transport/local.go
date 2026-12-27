@@ -147,6 +147,25 @@ func (l *Local) Stat(ctx context.Context, path string, sudo bool) (FileInfo, err
 	return fi, err
 }
 
+// StatContent overrides files.StatContent with native Go filesystem calls when sudo is false.
+func (l *Local) StatContent(ctx context.Context, path string, sudo bool, want string) (FileInfo, error) {
+	if sudo {
+		return l.files.StatContent(ctx, path, true, want)
+	}
+	fi, err := l.Stat(ctx, path, false)
+	if err != nil || fi.Type != "file" || fi.SHA256 == want {
+		return fi, err
+	}
+	st, err := os.Stat(path)
+	if err != nil {
+		return FileInfo{}, fmt.Errorf("stat %s: %w", path, err)
+	}
+	if fi.Size = st.Size(); fi.Size <= MaxContent {
+		fi.Data, _, err = l.ReadFile(ctx, path, false)
+	}
+	return fi, err
+}
+
 // ReadFile overrides files.ReadFile with native Go filesystem calls when sudo is false.
 func (l *Local) ReadFile(ctx context.Context, path string, sudo bool) ([]byte, bool, error) {
 	if sudo {

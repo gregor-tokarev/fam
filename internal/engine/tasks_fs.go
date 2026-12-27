@@ -57,13 +57,20 @@ func (t *FileTask) Name() string {
 func (t *FileTask) Restarts() []Unit { return t.units }
 
 func (t *FileTask) specReqs(env *Env) []transport.SpecReq {
-	return []transport.SpecReq{specStat(t.sudo, env.Path(t.Path))}
+	return []transport.SpecReq{env.specStat(t.sudo, env.Path(t.Path), t.want())}
+}
+
+func (t *FileTask) want() string {
+	if t.Absent {
+		return removed
+	}
+	return sha(t.Content)
 }
 
 // Check implements Task.
 func (t *FileTask) Check(ctx context.Context, env *Env) (Check, error) {
 	p := env.Path(t.Path)
-	fi, err := env.T.Stat(ctx, p, t.sudo)
+	fi, err := env.stat(ctx, p, t.sudo, t.want())
 	if err != nil {
 		return Check{}, err
 	}
@@ -72,7 +79,7 @@ func (t *FileTask) Check(ctx context.Context, env *Env) (Check, error) {
 		case !fi.Exists:
 			return Check{Status: Satisfied}, nil
 		case fi.Type == "file" || fi.Type == "link":
-			return Check{Status: Change, Detail: "remove"}, nil
+			return Check{Status: Change, Detail: "remove", Diff: env.statDiff(p, fi, nil)}, nil
 		default:
 			return Check{}, fmt.Errorf("%s is a %s, not a file. FAM does not remove it", p, fi.Type)
 		}
@@ -83,6 +90,7 @@ func (t *FileTask) Check(ctx context.Context, env *Env) (Check, error) {
 			Status: Change,
 			Detail: "create",
 			Plan:   writePrimPlan(p, t.Content, t.Mode, t.sudo, t.Secret, true, "", "file"),
+			Diff:   env.statDiff(p, fi, t.Content),
 		}, nil
 	case fi.Type != "file":
 		return Check{}, fmt.Errorf("%s is a %s, not a regular file", p, fi.Type)
@@ -99,7 +107,7 @@ func (t *FileTask) Check(ctx context.Context, env *Env) (Check, error) {
 	}
 	plan := writePrimPlan(p, t.Content, t.Mode, t.sudo, t.Secret, false, fi.SHA256, "file")
 	plan.ifMode(fi)
-	return Check{Status: Change, Detail: strings.Join(diffs, ", "), Plan: plan}, nil
+	return Check{Status: Change, Detail: strings.Join(diffs, ", "), Plan: plan, Diff: env.statDiff(p, fi, t.Content)}, nil
 }
 
 // Apply implements Task.
