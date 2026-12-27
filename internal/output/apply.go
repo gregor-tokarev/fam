@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-// Colors of the apply result.
+// Colors of the short result.
 const (
 	red    = "31"
 	green  = "32"
@@ -24,17 +24,17 @@ func (p painter) paint(color, s string) string {
 	return "\x1b[" + color + "m" + s + "\x1b[0m"
 }
 
-// WriteApply writes the short result of an apply for a person: only what changed, what failed,
-// and what needs attention. Machines with the same result share one entry. WriteText writes all
-// tasks.
-func WriteApply(w io.Writer, r *Run, color bool) {
+// WriteShort writes the short result of a run for a person: only what changed or will change,
+// what failed, and what needs attention. Machines with the same result share one entry.
+// WriteText writes all tasks.
+func WriteShort(w io.Writer, r *Run, color bool) {
 	p := painter(color)
 	type entry struct{ mark, names, result, body string }
 	var entries []*entry
 	seen := map[string]*entry{}
 	for i := range r.Machines {
 		m := &r.Machines[i]
-		mark, result := p.headline(m)
+		mark, result := p.headline(r.Command, m)
 		body := p.machine(m)
 		key := mark + result + "\n" + body
 		if e := seen[key]; e != nil {
@@ -58,7 +58,7 @@ func WriteApply(w io.Writer, r *Run, color bool) {
 		c := r.Summary
 		bad := 0
 		for _, m := range r.Machines {
-			if m.Status != "ok" && m.Status != "changed" {
+			if m.Status != "ok" && m.Status != "changed" && m.Status != "changes" {
 				bad++
 			}
 		}
@@ -66,9 +66,22 @@ func WriteApply(w io.Writer, r *Run, color bool) {
 		if bad > 0 {
 			parts = append(parts, p.paint(red, fmt.Sprintf("%d with problems", bad)))
 		}
-		parts = append(parts, fmt.Sprintf("%d changed", c.Changed), fmt.Sprintf("%d unchanged", c.Unchanged))
+		switch r.Command {
+		case "plan":
+			remove := 0
+			for i := range r.Machines {
+				remove += removals(&r.Machines[i])
+			}
+			parts = append(parts, planned(c, remove)...)
+			parts = append(parts, fmt.Sprintf("%d satisfied", c.Satisfied))
+		case "apply":
+			parts = append(parts, fmt.Sprintf("%d changed", c.Changed), fmt.Sprintf("%d unchanged", c.Unchanged))
+		}
 		parts = append(parts, problems(c)...)
-		parts = append(parts, count(c.VerifyOK, "check")+" passed", r.Duration)
+		if r.Command != "plan" {
+			parts = append(parts, count(c.VerifyOK, "check")+" passed")
+		}
+		parts = append(parts, r.Duration)
 		fmt.Fprintln(w, strings.Join(parts, " · "))
 	}
 	if r.LogFile != "" {
@@ -77,17 +90,28 @@ func WriteApply(w io.Writer, r *Run, color bool) {
 }
 
 // headline is the mark and the result of a machine in a few words.
-func (p painter) headline(m *MachineResult) (mark, result string) {
-	var parts []string
+func (p painter) headline(command string, m *MachineResult) (mark, result string) {
+	parts := planned(m.Counts, removals(m))
 	if m.Counts.Changed > 0 {
 		parts = append(parts, fmt.Sprintf("%d changed", m.Counts.Changed))
 	}
 	bad := problems(m.Counts)
 	parts = append(parts, bad...)
 	switch m.Status {
+	case "changes":
+		return p.paint(green, "~"), strings.Join(parts, ", ")
 	case "ok", "changed":
 		if m.Counts.Changed == 0 {
-			parts = append([]string{"no changes"}, parts...)
+			none := "no changes"
+			switch {
+			case command == "plan":
+				none = "nothing to do"
+			case command == "verify" && m.Counts.VerifyOK == 0:
+				none = "no checks"
+			case command == "verify":
+				none = "all checks passed"
+			}
+			parts = append([]string{none}, parts...)
 		}
 		return p.paint(green, "✓"), strings.Join(parts, ", ")
 	case "conflict":
@@ -97,6 +121,29 @@ func (p painter) headline(m *MachineResult) (mark, result string) {
 		parts = append(parts, m.ErrorKind+" error")
 	}
 	return p.paint(red, "✗"), strings.Join(parts, ", ")
+}
+
+// planned names the changes that a plan found. remove is how many of them are removals.
+func planned(c Counts, remove int) []string {
+	var out []string
+	if n := c.Change - remove; n > 0 {
+		out = append(out, fmt.Sprintf("%d to change", n))
+	}
+	if remove > 0 {
+		out = append(out, fmt.Sprintf("%d to remove", remove))
+	}
+	return out
+}
+
+// removals is the number of planned changes that remove something.
+func removals(m *MachineResult) int {
+	n := 0
+	for _, t := range m.Tasks {
+		if t.Status == "change" && t.Remove {
+			n++
+		}
+	}
+	return n
 }
 
 // problems names the counts that are not zero and that a person must see.
@@ -134,26 +181,36 @@ func (p painter) machine(m *MachineResult) string {
 	}
 	width := 0
 	for _, t := range m.Tasks {
-		if t.Status == "changed" {
+		if t.Status == "changed" || t.Status == "change" {
 			width = max(width, len([]rune(groupName(t.Group))))
 		}
 	}
 	for i := 0; i < len(m.Tasks); {
 		group := m.Tasks[i].Group
-		var changed, rest []TaskResult
+		var changed, change, remove, rest []TaskResult
 		for ; i < len(m.Tasks) && m.Tasks[i].Group == group; i++ {
-			if t := m.Tasks[i]; t.Status == "changed" {
+			switch t := m.Tasks[i]; {
+			case t.Status == "changed":
 				changed = append(changed, t)
-			} else {
+			case t.Status == "change" && t.Remove:
+				remove = append(remove, t)
+			case t.Status == "change":
+				change = append(change, t)
+			default:
 				rest = append(rest, t)
 			}
 		}
-		if len(changed) > 0 {
-			line(green, "+", fmt.Sprintf("%-*s  %s", width, groupName(group), changes(changed)))
+		bundle := func(color, mark string, ts []TaskResult) {
+			if len(ts) > 0 {
+				line(color, mark, fmt.Sprintf("%-*s  %s", width, groupName(group), changes(ts)))
+			}
 		}
+		bundle(green, "+", changed)
+		bundle(green, "~", change)
+		bundle(red, "-", remove)
 		for _, t := range rest {
 			switch {
-			case t.Status == "failed" || t.Status == "conflict":
+			case t.Status == "failed" || t.Status == "error" || t.Status == "conflict":
 				color, mark := red, "✗"
 				if t.Status == "conflict" {
 					color, mark = yellow, "!"
@@ -187,19 +244,24 @@ func (p painter) machine(m *MachineResult) string {
 		}
 	}
 	// The lines above already show each failed check.
-	if m.Error != "" && m.ErrorKind != "verify" {
+	shown := m.ErrorKind == "verify" || m.ErrorKind == "task" && m.Counts.Error > 0
+	if m.Error != "" && !shown {
 		line(red, "✗", strings.ReplaceAll(m.Error, "\n", "\n      "))
 	}
 	return b.String()
 }
 
-// changes describes the changed tasks of one bundle on one line. Tasks where the detail matters
+// changes describes the changed or planned tasks of one bundle on one line. Tasks where the detail matters
 // keep it. The others become a count when there are two or more of a kind.
 func changes(ts []TaskResult) string {
 	var out, kinds []string
 	byKind := map[string][]TaskResult{}
+	verb := "removed "
+	if ts[0].Status == "change" {
+		verb = "remove "
+	}
 	for _, t := range ts {
-		removes := strings.HasPrefix(t.Detail, "remove")
+		removes := t.Remove && t.Kind != "script"              // The name of a script tells what it does.
 		detailed := strings.Contains(t.Detail, "saves a copy") // Of a file of the user.
 		switch t.Kind {
 		case "package", "github-release", "service", "linger", "skills":
@@ -213,7 +275,7 @@ func changes(ts []TaskResult) string {
 		}
 		kind := t.Kind
 		if removes {
-			kind = "removed " + kind
+			kind = verb + kind
 		}
 		if byKind[kind] == nil {
 			kinds = append(kinds, kind)
@@ -227,8 +289,8 @@ func changes(ts []TaskResult) string {
 			out = append(out, k+" "+name)
 			continue
 		}
-		if noun, ok := strings.CutPrefix(k, "removed "); ok {
-			out = append(out, "removed "+count(len(l), noun))
+		if noun, ok := strings.CutPrefix(k, verb); ok {
+			out = append(out, verb+count(len(l), noun))
 		} else {
 			out = append(out, count(len(l), k))
 		}

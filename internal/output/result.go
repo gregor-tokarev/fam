@@ -52,6 +52,8 @@ type TaskResult struct {
 	Status string `json:"status" toon:"status"`
 	Detail string `json:"detail,omitempty" toon:"detail,omitempty"`
 	Error  string `json:"error,omitempty" toon:"error,omitempty"`
+	// Remove is true when the task removes something. Only the short text result uses it.
+	Remove bool `json:"-" toon:"-"`
 }
 
 // RestartResult is the restart of one unit.
