@@ -171,6 +171,7 @@ func Run(ctx context.Context, opts Options) *output.Run {
 			for _, m := range machines {
 				if m.Name == r.Name {
 					text := append(shownFacts(m, r.Facts), shownPaths(opts.Project, local.Home, opts.LogDir)...)
+					text = append(text, shown{"a user name", local.User})
 					for _, t := range r.Tasks {
 						if name, ok := strings.CutPrefix(t.Group, "bundle "); ok {
 							text = append(text, shown{"a bundle name", strings.TrimSuffix(name, deletedSuffix)})

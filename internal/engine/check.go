@@ -230,15 +230,15 @@ func CheckProject(ctx context.Context, project *Project) (result CheckResult) {
 	}
 	wg.Wait()
 	text := shownPaths(project, home, "")
+	if u, err := user.Current(); err == nil {
+		text = append(text, shown{"a user name", u.Username})
+	}
 	for _, m := range result.Machines {
 		var f *facts.Facts
 		if m.IsCockpit() {
 			// Only the facts that need no command.
 			f = &facts.Facts{Home: home, OS: runtime.GOOS, Arch: runtime.GOARCH, Shell: os.Getenv("SHELL")}
 			f.Hostname, _ = os.Hostname()
-			if u, err := user.Current(); err == nil {
-				f.User = u.Username
-			}
 		}
 		text = append(text, shownFacts(m, f)...)
 	}
@@ -291,7 +291,7 @@ type shown struct{ kind, text string }
 func shownFacts(m config.Machine, f *facts.Facts) []shown {
 	out := []shown{{"a machine name", m.Name}}
 	if !m.IsCockpit() {
-		out = append(out, shown{"an SSH target", m.Target()})
+		out = append(out, shown{"an SSH target", m.Target()}, shown{"a user name", m.User})
 	}
 	for _, t := range m.Tags {
 		out = append(out, shown{"a tag", t})
@@ -327,12 +327,13 @@ func shownPath(kind, p string) []shown {
 
 // shownSecrets warns about each secret with a value in text that FAM shows. The warning gives
 // the name of the secret and the kind of the text, never the value. A name can contain the value
-// of another secret, so FAM hides the values in it.
+// of another secret, so FAM hides the values in it. A value that is exactly a user name gives no
+// warning: it is a login name, for example of a web service, and not a leak.
 func shownSecrets(list []secrets.Secret, rd *output.Redactor, text []shown) []string {
 	var messages []string
 	for _, s := range list {
 		v := strings.TrimSpace(s.Value)
-		if v == "" {
+		if v == "" || slices.Contains(text, shown{"a user name", v}) {
 			continue
 		}
 		var kinds []string
